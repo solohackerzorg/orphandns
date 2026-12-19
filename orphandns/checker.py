@@ -1,0 +1,146 @@
+"""Takeover checking: CNAME chain + dangling target + fingerprint."""
+from __future__ import annotations
+
+import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from dataclasses import asdict, dataclass, field
+from typing import Callable
+
+from .dns import DNSResolver
+from .fingerprints import match_body, match_service
+from .net import Fetcher
+
+VULNERABLE = "VULNERABLE"
+POTENTIAL = "POTENTIAL"
+NOT_VULNERABLE = "NOT_VULNERABLE"
+NO_CNAME = "NO_CNAME"
+ERROR = "ERROR"
+
+STATUS_ORDER = {VULNERABLE: 0, POTENTIAL: 1, ERROR: 2,
+                NOT_VULNERABLE: 3, NO_CNAME: 4}
+
+
+@dataclass
+class CheckResult:
+    host: str
+    status: str = ERROR
+    cname_chain: list[str] = field(default_factory=list)
+    service: str | None = None
+    http_status: int | None = None
+    final_url: str | None = None
+    fingerprint: str | None = None
+    target_nxdomain: bool = False
+    detail: str = ""
+    proxy_used: str | None = None
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+
+class Checker:
+    def __init__(self, resolver: DNSResolver | None = None,
+                 fetcher: Fetcher | None = None, check_http: bool = True):
+        self.resolver = resolver or DNSResolver()
+        self.fetcher = fetcher or Fetcher()
+        self.check_http = check_http
+
+    def check(self, host: str) -> CheckResult:
+        result = CheckResult(host=host)
+        chain, final = self.resolver.cname_chain(host)
+        result.cname_chain = chain
+        if final.error and not chain:
+            result.status = ERROR
+            result.detail = final.error
+            return result
+        if not chain:
+            result.status = NO_CNAME
+            result.detail = ("host does not resolve (NXDOMAIN)"
+                             if final.nxdomain else "no CNAME record")
+            return result
+
+        target = chain[-1]
+        fp = match_service(target) or next(
+            (match_service(hop) for hop in chain if match_service(hop)), None)
+        if fp:
+            result.service = fp.service
+
+        target_answer = self.resolver.resolves(target)
+        result.target_nxdomain = target_answer.nxdomain
+
+        if self.check_http:
+            fetch = self._fetch_host(host)
+            result.http_status = fetch.status
+            result.final_url = fetch.final_url
+            result.proxy_used = fetch.proxy_used
+            if fp:
+                result.fingerprint = match_body(fp, fetch.body)
+
+        if fp and result.fingerprint:
+            result.status = VULNERABLE
+            result.detail = (f"CNAME points to unclaimed {fp.service} "
+                             f"resource ({target}); fingerprint matched")
+        elif fp and fp.nxdomain_vulnerable and result.target_nxdomain:
+            result.status = VULNERABLE
+            result.detail = (f"CNAME target {target} is NXDOMAIN on "
+                             f"{fp.service}; dangling record")
+        elif fp:
+            result.status = POTENTIAL
+            result.detail = (f"CNAME points to {fp.service} ({target}) but "
+                             "no unclaimed fingerprint seen; verify manually")
+            if result.target_nxdomain:
+                result.detail += "; target is NXDOMAIN"
+        elif result.target_nxdomain:
+            result.status = POTENTIAL
+            result.detail = (f"CNAME target {target} is NXDOMAIN "
+                             "(dangling record, unknown service)")
+        else:
+            result.status = NOT_VULNERABLE
+            result.detail = f"CNAME target {target} resolves normally"
+        return result
+
+    def _fetch_host(self, host: str):
+        fetch = self.fetcher.fetch(f"https://{host}/")
+        if fetch.error:
+            fetch = self.fetcher.fetch(f"http://{host}/")
+        return fetch
+
+    def check_many(self, hosts: list[str], threads: int = 20,
+                   delay: float = 0.0,
+                   on_result: Callable[[CheckResult, int, int], None] | None = None,
+                   ) -> list[CheckResult]:
+        results: list[CheckResult] = []
+        total = len(hosts)
+        if threads <= 1 or total <= 1:
+            for index, host in enumerate(hosts, 1):
+                result = self.check(host)
+                results.append(result)
+                if on_result:
+                    on_result(result, index, total)
+                if delay:
+                    time.sleep(delay)
+        else:
+            with ThreadPoolExecutor(max_workers=threads) as pool:
+                futures = {pool.submit(self.check, host): host for host in hosts}
+                done = 0
+                for future in as_completed(futures):
+                    done += 1
+                    try:
+                        result = future.result()
+                    except Exception as exc:  # never lose a host silently
+                        result = CheckResult(
+                            host=futures[future], status=ERROR,
+                            detail=f"{type(exc).__name__}: {exc}")
+                    results.append(result)
+                    if on_result:
+                        on_result(result, done, total)
+        results.sort(key=lambda r: (STATUS_ORDER.get(r.status, 9), r.host))
+        return results
+
+
+def summarise(results: list[CheckResult]) -> dict[str, int]:
+    summary = {VULNERABLE: 0, POTENTIAL: 0, NOT_VULNERABLE: 0,
+               NO_CNAME: 0, ERROR: 0}
+    for result in results:
+        summary[result.status] = summary.get(result.status, 0) + 1
+    summary["TOTAL"] = len(results)
+    return summary

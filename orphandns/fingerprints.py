@@ -1,0 +1,175 @@
+"""Known subdomain-takeover service fingerprints.
+
+A CNAME pointing at one of these services is only a lead. OrphanDNS calls
+a host VULNERABLE when the service's own "unclaimed / not found" page
+fingerprint is also present (or, for services flagged ``nxdomain``, when
+the CNAME target itself no longer resolves). Everything else is reported
+as POTENTIAL so a human can verify before reporting.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class Fingerprint:
+    service: str
+    cname_suffixes: tuple[str, ...]
+    body_signatures: tuple[str, ...] = ()
+    nxdomain_vulnerable: bool = False
+
+
+FINGERPRINTS: tuple[Fingerprint, ...] = (
+    Fingerprint("GitHub Pages", ("github.io",),
+                ("There isn't a GitHub Pages site here.",)),
+    Fingerprint("GitLab Pages", ("gitlab.io",),
+                ("The page you're looking for could not be found.",)),
+    Fingerprint("Bitbucket", ("bitbucket.io",),
+                ("Repository not found",)),
+    Fingerprint("Heroku", ("herokuapp.com", "herokudns.com", "herokussl.com"),
+                ("No such app", "herokucdn.com/error-pages/no-such-app.html")),
+    Fingerprint("AWS S3", ("s3.amazonaws.com", "s3-website", "amazonaws.com"),
+                ("NoSuchBucket", "The specified bucket does not exist")),
+    Fingerprint("AWS Elastic Beanstalk", ("elasticbeanstalk.com",), (), True),
+    Fingerprint("Azure Websites", ("azurewebsites.net",),
+                ("404 Web Site not found",)),
+    Fingerprint("Azure CloudApp", ("cloudapp.net", "cloudapp.azure.com"), (), True),
+    Fingerprint("Azure Traffic Manager", ("trafficmanager.net",), (), True),
+    Fingerprint("Azure Blob Storage", ("blob.core.windows.net",),
+                ("BlobNotFound", "The specified blob does not exist")),
+    Fingerprint("Azure CDN", ("azureedge.net",), (), True),
+    Fingerprint("Shopify", ("myshopify.com",),
+                ("Sorry, this shop is currently unavailable.",
+                 "Only one step left!")),
+    Fingerprint("Fastly", ("fastly.net",),
+                ("Fastly error: unknown domain",)),
+    Fingerprint("Pantheon", ("pantheonsite.io",),
+                ("The gods are wise, but do not know of the site which you seek.",)),
+    Fingerprint("Tumblr", ("domains.tumblr.com",),
+                ("Whatever you were looking for doesn't currently exist at this address.",
+                 "There's nothing here.")),
+    Fingerprint("WordPress.com", ("wordpress.com",),
+                ("Do you want to register",)),
+    Fingerprint("Ghost", ("ghost.io",),
+                ("The thing you were looking for is no longer here, or never was",)),
+    Fingerprint("Surge.sh", ("surge.sh",),
+                ("project not found",)),
+    Fingerprint("Netlify", ("netlify.app", "netlify.com"),
+                ("Not Found - Request ID",)),
+    Fingerprint("Vercel", ("vercel.app", "now.sh"),
+                ("The deployment could not be found", "DEPLOYMENT_NOT_FOUND")),
+    Fingerprint("Read the Docs", ("readthedocs.io",),
+                ("unknown to Read the Docs",)),
+    Fingerprint("Help Scout", ("helpscoutdocs.com",),
+                ("No settings were found for this company",)),
+    Fingerprint("Helpjuice", ("helpjuice.com",),
+                ("We could not find what you're looking for",)),
+    Fingerprint("Freshdesk", ("freshdesk.com",),
+                ("May be this is still fresh!", "There is no helpdesk here")),
+    Fingerprint("Cargo", ("cargocollective.com",),
+                ("<title>404 &mdash; File not found</title>",)),
+    Fingerprint("Feedpress", ("redirect.feedpress.me",),
+                ("The feed has not been found.",)),
+    Fingerprint("Unbounce", ("unbouncepages.com",),
+                ("The requested URL was not found on this server.",)),
+    Fingerprint("Instapage", ("instapage.com", "pageserve.co"),
+                ("Looks Like You're Lost",)),
+    Fingerprint("Campaign Monitor", ("createsend.com",),
+                ("Double check the URL or",)),
+    Fingerprint("Acquia", ("acquia-sites.com",),
+                ("The site you are looking for could not be found.",)),
+    Fingerprint("Proposify", ("proposify.biz",),
+                ("If you need immediate assistance, please contact",)),
+    Fingerprint("Simplebooklet", ("simplebooklet.com",),
+                ("We can't find this",)),
+    Fingerprint("GetResponse", ("gr8.com",),
+                ("With GetResponse Landing Pages, lead generation has never been easier",)),
+    Fingerprint("Vend", ("vendhq.com",),
+                ("Looks like you've traveled too far into cyberspace.",)),
+    Fingerprint("Tictail", ("tictail.com",),
+                ("to target URL: <a href=\"https://tictail.com",)),
+    Fingerprint("Brightcove", ("brightcovegallery.com", "bcvp0rtal.com"),
+                ("<p class=\"bc-gallery-error-code\">Error Code: 404</p>",)),
+    Fingerprint("Big Cartel", ("bigcartel.com",),
+                ("<h1>Oops! We couldn't find that page.</h1>",)),
+    Fingerprint("AfterShip", ("aftership.com",),
+                ("Oops.</h2><p class=\"text-muted text-tight\">The page you're looking for doesn't exist.",)),
+    Fingerprint("Aha!", ("ideas.aha.io",),
+                ("There is no portal here ... sending you back to Aha!",)),
+    Fingerprint("Anima", ("animaapp.io",),
+                ("The page you are looking for does not exist.",)),
+    Fingerprint("Desk", ("desk.com",),
+                ("Please try again or try Desk.com free for 14 days.",)),
+    Fingerprint("Gemfury", ("furyns.com",),
+                ("404: This page could not be found.",)),
+    Fingerprint("HatenaBlog", ("hatenablog.com",),
+                ("404 Blog is not found",)),
+    Fingerprint("Intercom", ("custom.intercom.help",),
+                ("This page is reserved for artistic dogs.", "Uh oh. That page doesn't exist.")),
+    Fingerprint("JetBrains YouTrack", ("youtrack.cloud",),
+                ("is not a registered InCloud YouTrack.",)),
+    Fingerprint("Kinsta", ("kinsta.cloud",),
+                ("No Site For Domain",)),
+    Fingerprint("LaunchRock", ("launchrock.com",),
+                ("It looks like you may have taken a wrong turn somewhere.",)),
+    Fingerprint("Mashery", ("mashery.com",),
+                ("Unrecognized domain",)),
+    Fingerprint("Meteor", ("meteor.com", "galaxy.meteor.com"),
+                ("The site you are looking for doesn't exist.",)),
+    Fingerprint("Ngrok", ("ngrok.io", "ngrok.app", "ngrok-free.app"),
+                ("Tunnel .* not found", "ERR_NGROK_3200")),
+    Fingerprint("Pingdom", ("stats.pingdom.com",),
+                ("Pingdom could not find the public report page",)),
+    Fingerprint("SmartJobBoard", ("smartjobboard.com",),
+                ("This job board website is either expired or its domain name is invalid.",)),
+    Fingerprint("Strikingly", ("strikinglydns.com",),
+                ("page not found", "But if you're looking to build your own website,")),
+    Fingerprint("SurveyGizmo", ("privatedomain.sgizmo.com", "sgizmo.com"),
+                ("data-html-name",)),
+    Fingerprint("Uberflip", ("uberflip.com",),
+                ("Non-hub domain, The URL you've accessed does not provide a hub.",)),
+    Fingerprint("UptimeRobot", ("stats.uptimerobot.com",),
+                ("page not found",)),
+    Fingerprint("Webflow", ("proxy.webflow.com", "webflow.io"),
+                ("The page you are looking for doesn't exist or has been moved.",)),
+    Fingerprint("Wishpond", ("wishpond.com",),
+                ("https://www.wishpond.com/404?campaign=true",)),
+    Fingerprint("Worksites", ("worksites.net",),
+                ("Hello! Sorry, but the website you&rsquo;re looking for doesn&rsquo;t exist.",)),
+    Fingerprint("Wufoo", ("wufoo.com",),
+                ("Hmmm....we're having trouble finding that one.",)),
+    Fingerprint("Zendesk", ("zendesk.com",),
+                ("Help Center Closed", "Oops, this help center no longer exists")),
+)
+
+
+def match_service(cname_target: str | None) -> Fingerprint | None:
+    """Return the known service a CNAME target belongs to, if any."""
+    if not cname_target:
+        return None
+    target = cname_target.strip().lower().rstrip(".")
+    for fp in FINGERPRINTS:
+        for suffix in fp.cname_suffixes:
+            suffix = suffix.lower()
+            if target == suffix or target.endswith("." + suffix):
+                return fp
+            # Regional endpoints such as s3-website-us-east-1.amazonaws.com
+            # carry the marker inside a label rather than as a full suffix.
+            if "." not in suffix and any(
+                    suffix in label for label in target.split(".")):
+                return fp
+    return None
+
+
+def match_body(fp: Fingerprint, body: str | None) -> str | None:
+    """Return the matched signature text, if the page looks unclaimed."""
+    if not body:
+        return None
+    lowered = body.lower()
+    for signature in fp.body_signatures:
+        # A couple of signatures contain ".*" as a loose marker; treat the
+        # literal parts as a plain substring check to stay dependency-free.
+        needle = signature.replace(".*", " ").strip().lower()
+        if needle and needle in lowered:
+            return signature
+    return None
