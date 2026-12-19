@@ -1,0 +1,6 @@
+# One subdomain per line. URLs, wildcards and comments are cleaned up.
+www.example.com
+api.example.com
+dev.example.com
+*.staging.example.com
+https://blog.example.com/

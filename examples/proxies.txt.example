@@ -1,0 +1,4 @@
+# Optional. One proxy per line. Without this file OrphanDNS runs direct,
+# and if every proxy dies mid-hunt it falls back to direct automatically.
+# 1.2.3.4:8080
+# http://user:pass@5.6.7.8:3128
