@@ -1,0 +1,52 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "orphandns"
+version = "1.0.0"
+description = "OrphanDNS: automated subdomain takeover checker with auto subdomain discovery, dangling CNAME detection, fingerprint matching, proxy rotation and a User-Agent switcher."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "Muhammad Naseer" }]
+keywords = [
+    "subdomain-takeover",
+    "subdomain-enumeration",
+    "dangling-dns",
+    "cname",
+    "dns-security",
+    "bug-bounty",
+    "recon",
+    "osint",
+    "security-tools",
+    "penetration-testing",
+    "cli",
+    "python",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Information Technology",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Security",
+    "Topic :: Internet :: Name Service (DNS)",
+    "Topic :: Utilities",
+]
+
+[project.urls]
+Homepage = "https://github.com/solohackerzorg/orphandns"
+Repository = "https://github.com/solohackerzorg/orphandns"
+Issues = "https://github.com/solohackerzorg/orphandns/issues"
+
+[project.scripts]
+orphandns = "orphandns.cli:main"
+
+[tool.setuptools]
+packages = ["orphandns"]
