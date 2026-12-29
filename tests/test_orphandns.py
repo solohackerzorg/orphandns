@@ -287,3 +287,48 @@ class TestCycle1Regressions(unittest.TestCase):
             text = out.read_text()
             self.assertNotIn(",=2+5", text)
             self.assertIn("'=2+5", text)
+
+
+class TestTakeoverWatchV2(unittest.TestCase):
+    def test_confidence_claimability_and_evidence(self):
+        checker = Checker(
+            resolver=FakeResolver(["user.github.io"]),
+            fetcher=FakeFetcher("There isn't a GitHub Pages site here."))
+        result = checker.check("www.example.com")
+        self.assertEqual(result.confidence, 95)
+        self.assertEqual(result.risk, "critical")
+        self.assertEqual(result.claimability, "likely-claimable")
+        self.assertTrue(result.evidence)
+        self.assertIn("never registers", result.claim_guidance)
+
+    def test_watch_diff_detects_escalation_and_new_host(self):
+        from orphandns.checker import CheckResult
+        from orphandns.watch import diff_results, snapshot
+        before = [CheckResult(host="a.example.com", status="NO_CNAME")]
+        after = [CheckResult(host="a.example.com", status=VULNERABLE,
+                             service="GitHub Pages", confidence=95),
+                 CheckResult(host="b.example.com", status=POTENTIAL, confidence=45)]
+        changes = diff_results(after, snapshot(before, "example.com"))
+        kinds = {c["host"]: c["kind"] for c in changes}
+        self.assertEqual(kinds["a.example.com"], "escalated")
+        self.assertEqual(kinds["b.example.com"], "new-host")
+
+    def test_sarif_html_markdown_reports(self):
+        checker = Checker(
+            resolver=FakeResolver(["user.github.io"]),
+            fetcher=FakeFetcher("There isn't a GitHub Pages site here."))
+        results = [checker.check("www.example.com")]
+        with tempfile.TemporaryDirectory() as tmp:
+            for name in ("report.sarif", "report.html", "report.md"):
+                out = Path(tmp) / name
+                write_report(results, out, target="example.com")
+                self.assertIn("www.example.com", out.read_text())
+            sarif = json.loads((Path(tmp) / "report.sarif").read_text())
+            self.assertEqual(sarif["version"], "2.1.0")
+            self.assertEqual(sarif["runs"][0]["results"][0]["level"], "error")
+
+    def test_fingerprint_catalog_expanded(self):
+        from orphandns.fingerprints import FINGERPRINTS, fingerprint_catalog
+        self.assertGreaterEqual(len(FINGERPRINTS), 79)
+        self.assertEqual(match_service("app.onrender.com").service, "Render")
+        self.assertTrue(all(item["remediation"] for item in fingerprint_catalog()))

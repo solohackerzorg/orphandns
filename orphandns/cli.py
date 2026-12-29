@@ -12,7 +12,10 @@ direct connection instead of stopping.
 from __future__ import annotations
 
 import argparse
+import json
 import sys
+import time
+import urllib.request
 from pathlib import Path
 
 from . import __author__, __version__
@@ -22,7 +25,9 @@ from .discovery import ALL_SOURCES, Discoverer
 from .dns import DNSResolver
 from .inputs import clean_hostname, dedupe, load_directory, load_list_file
 from .net import Fetcher, ProxyPool, UserAgentSwitcher, load_proxies
+from .fingerprints import FINGERPRINTS, fingerprint_catalog
 from .report import render_result, render_summary, write_report
+from .watch import alert_payload, diff_results, load_state, save_state
 
 
 def _enable_windows_terminal() -> None:
@@ -49,10 +54,10 @@ def _enable_windows_terminal() -> None:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="orphandns",
-        description="OrphanDNS by Muhammad Naseer - automated subdomain "
-                    "takeover checker with auto subdomain discovery, "
-                    "CNAME analysis, fingerprint matching, proxy rotation "
-                    "and a User-Agent switcher.",
+        description="OrphanDNS DNS Takeover Watch by Muhammad Naseer - "
+                    "subdomain takeover monitoring with auto discovery, "
+                    "CNAME analysis, claimability assessment, fingerprint "
+                    "matching, baseline diffs and rich reports.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""examples:
   orphandns example.com
@@ -101,9 +106,28 @@ Only test domains you own or are authorised to test.""")
     parser.add_argument("--no-http", action="store_true",
                         help="DNS-only check, skip HTTP fingerprinting")
     parser.add_argument("-o", "--output",
-                        help="report file: .json, .csv or .txt")
-    parser.add_argument("--format", choices=["json", "csv", "txt"],
+                        help="report file: .json, .csv, .txt, .md, .html or .sarif")
+    parser.add_argument("--format",
+                        choices=["json", "csv", "txt", "md", "markdown", "html", "sarif"],
                         help="force report format")
+    parser.add_argument("--state", help="save monitoring state JSON for the next run")
+    parser.add_argument("--baseline", help="previous state/report JSON to diff against")
+    parser.add_argument("--changes-output", help="write baseline changes JSON here")
+    parser.add_argument("--webhook", help="HTTPS webhook for risky-change alerts (JSON POST)")
+    parser.add_argument("--watch-runs", type=_bounded_int(1, 1000), default=1,
+                        help="repeat the check this many times (monitoring mode)")
+    parser.add_argument("--watch-interval", type=_non_negative_float, default=3600.0,
+                        help="seconds between watch runs (default: 3600)")
+    parser.add_argument("--claim-check", action="store_true",
+                        help="show passive claimability guidance (never claims resources)")
+    parser.add_argument("--min-confidence", type=_bounded_int(0, 100), default=0,
+                        help="only display findings at or above this confidence")
+    parser.add_argument("--fail-on", choices=["vulnerable", "potential", "never"],
+                        default="vulnerable", help="exit 1 threshold for CI")
+    parser.add_argument("--list-fingerprints", action="store_true",
+                        help="print the fingerprint catalog and exit")
+    parser.add_argument("--export-fingerprints",
+                        help="write fingerprint catalog JSON to this file and exit")
     parser.add_argument("--vulnerable-only", action="store_true",
                         help="only show vulnerable and potential hosts")
     parser.add_argument("--quiet", action="store_true",
@@ -173,6 +197,16 @@ def _non_negative_float(value: str) -> float:
 
 
 def run(args: argparse.Namespace) -> int:
+    if getattr(args, "export_fingerprints", None):
+        Path(args.export_fingerprints).write_text(
+            json.dumps(fingerprint_catalog(), indent=2), encoding="utf-8")
+        print(f"Fingerprint catalog saved: {args.export_fingerprints} ({len(FINGERPRINTS)} services)")
+        return 0
+    if getattr(args, "list_fingerprints", False):
+        for fp in FINGERPRINTS:
+            print(f"{fp.service}\t{', '.join(fp.cname_suffixes)}\t{fp.category}")
+        print(f"\n{len(FINGERPRINTS)} services")
+        return 0
     palette = Palette(colours_enabled(args.no_color))
     if not args.no_banner:
         print(banner(palette))
@@ -286,13 +320,53 @@ def run(args: argparse.Namespace) -> int:
             return
         if args.vulnerable_only and result.status not in (VULNERABLE, POTENTIAL):
             return
+        if result.confidence < getattr(args, "min_confidence", 0):
+            return
         print(render_result(result, palette))
+        if getattr(args, "claim_check", False) and result.status in (VULNERABLE, POTENTIAL):
+            print(palette.dim(f"     Claim check: {result.claimability} - {result.claim_guidance}"))
         print(palette.dim(f"     [{done}/{total}]"))
 
     results = checker.check_many(hosts, threads=max(1, args.threads),
                                  delay=args.delay, on_result=on_result)
     print(render_summary(results, palette))
 
+    changes = []
+    if getattr(args, "baseline", None):
+        try:
+            changes = diff_results(results, load_state(args.baseline))
+        except (OSError, ValueError, KeyError) as exc:
+            print(palette.red(f"  Could not read baseline: {exc}"))
+            return 2
+        risky = [c for c in changes if c["to_status"] in (VULNERABLE, POTENTIAL)]
+        print(f"  Watch diff: {len(changes)} change(s), {len(risky)} risky")
+        for change in changes:
+            print(f"     {change['kind']}: {change['host']} "
+                  f"{change['from_status']} -> {change['to_status']}")
+        if getattr(args, "changes_output", None):
+            Path(args.changes_output).write_text(
+                json.dumps(alert_payload(changes, root or None), indent=2), encoding="utf-8")
+        if getattr(args, "webhook", None) and risky:
+            if not args.webhook.lower().startswith("https://"):
+                print(palette.red("  Webhook must use HTTPS; alert not sent."))
+            else:
+                request = urllib.request.Request(
+                    args.webhook,
+                    data=json.dumps(alert_payload(changes, root or None)).encode(),
+                    headers={"Content-Type": "application/json",
+                             "User-Agent": f"OrphanDNS/{__version__}"}, method="POST")
+                try:
+                    with urllib.request.urlopen(request, timeout=10) as response:
+                        print(f"  Webhook alert sent ({response.status})")
+                except Exception as exc:
+                    print(palette.yellow(f"  Webhook alert failed: {exc}"))
+    if getattr(args, "state", None):
+        try:
+            saved_state = save_state(results, args.state, target=root or None)
+            print(f"  Monitoring state saved: {saved_state}")
+        except OSError as exc:
+            print(palette.red(f"  Could not save state: {exc}"))
+            return 1
     if args.output:
         try:
             saved = write_report(results, args.output, args.format,
@@ -301,14 +375,18 @@ def run(args: argparse.Namespace) -> int:
         except (OSError, ValueError) as exc:
             print(palette.red(f"  Could not save report: {exc}"))
             return 1
-
-    return 1 if any(r.status == VULNERABLE for r in results) else 0
+    if getattr(args, "fail_on", "vulnerable") == "never":
+        return 0
+    threshold = (VULNERABLE, POTENTIAL) if args.fail_on == "potential" else (VULNERABLE,)
+    return 1 if any(r.status in threshold for r in results) else 0
 
 
 def main(argv: list[str] | None = None) -> int:
     _enable_windows_terminal()
     parser = build_parser()
     args = parser.parse_args(argv)
+    if args.list_fingerprints or args.export_fingerprints:
+        return run(args)
     if not (args.domain or args.domain_opt or args.list_file or args.directory):
         if sys.stdin.isatty():
             palette = Palette(colours_enabled(args.no_color))
@@ -322,7 +400,19 @@ def main(argv: list[str] | None = None) -> int:
         parser.print_help()
         return 2
     try:
-        return run(args)
+        code = 0
+        for run_index in range(max(1, args.watch_runs)):
+            if run_index:
+                print(f"\nWatch mode: waiting {args.watch_interval:g}s before run {run_index + 1}/{args.watch_runs}...")
+                time.sleep(args.watch_interval)
+                # Each later run diffs against the state saved by the previous run.
+                if args.state and not args.baseline:
+                    args.baseline = args.state
+                args.no_banner = True
+            code = run(args)
+            if code == 2:
+                return code
+        return code
     except KeyboardInterrupt:
         print("\n  Interrupted. Partial hunt stopped by user.")
         return 130

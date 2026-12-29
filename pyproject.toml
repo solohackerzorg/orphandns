@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "orphandns"
-version = "1.0.1"
-description = "OrphanDNS: open source subdomain takeover checker with auto subdomain discovery, dangling CNAME detection, fingerprint matching, proxy rotation and a User-Agent switcher."
+version = "2.0.0"
+description = "OrphanDNS DNS Takeover Watch: subdomain takeover monitoring with auto discovery, dangling CNAME detection, passive claimability checks, baseline diffs, webhooks and SARIF, HTML and Markdown reports."
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }
@@ -44,7 +44,8 @@ classifiers = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/solohackerzorg/orphandns"
+Homepage = "https://solohackerzorg.github.io/orphandns/"
+Documentation = "https://solohackerzorg.github.io/orphandns/"
 Repository = "https://github.com/solohackerzorg/orphandns"
 Issues = "https://github.com/solohackerzorg/orphandns/issues"
 

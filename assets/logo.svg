@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 220" role="img" aria-label="OrphanDNS DNS Takeover Watch">
+<defs><linearGradient id="g" x1="0" x2="1"><stop offset="0" stop-color="#00e5ff"/><stop offset=".55" stop-color="#7c4dff"/><stop offset="1" stop-color="#ff40c8"/></linearGradient></defs>
+<rect width="720" height="220" rx="28" fill="#070b16"/>
+<g fill="none" stroke="url(#g)" stroke-width="7" stroke-linecap="round">
+<circle cx="105" cy="105" r="58"/><circle cx="105" cy="105" r="34" opacity=".65"/>
+<path d="M105 47v116M47 105h116M64 64l82 82M146 64l-82 82" opacity=".35"/>
+<circle cx="105" cy="105" r="10" fill="#00e5ff" stroke="none"/>
+<path d="M150 68l42-28M150 142l42 28" stroke="#ff40c8"/>
+<circle cx="202" cy="36" r="8" fill="#ff40c8" stroke="none"/><circle cx="202" cy="174" r="8" fill="#00e5ff" stroke="none"/>
+</g>
+<text x="235" y="98" font-family="Inter,Arial,sans-serif" font-size="54" font-weight="800" fill="#f2f6ff">Orphan<tspan fill="url(#g)">DNS</tspan></text>
+<text x="238" y="140" font-family="Inter,Arial,sans-serif" font-size="25" font-weight="650" letter-spacing="3" fill="#9fb0cc">DNS TAKEOVER WATCH</text>
+<text x="238" y="172" font-family="Inter,Arial,sans-serif" font-size="17" fill="#62769b">Find dangling records before attackers claim them.</text>
+</svg>

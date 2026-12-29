@@ -18,6 +18,16 @@ class Fingerprint:
     cname_suffixes: tuple[str, ...]
     body_signatures: tuple[str, ...] = ()
     nxdomain_vulnerable: bool = False
+    category: str = "hosting"
+    claimable: bool | None = None
+    remediation: str = "Remove the dangling DNS record or reclaim the resource on the provider."
+
+    def to_dict(self) -> dict:
+        return {"service": self.service, "cname_suffixes": list(self.cname_suffixes),
+                "body_signatures": list(self.body_signatures),
+                "nxdomain_vulnerable": self.nxdomain_vulnerable,
+                "category": self.category, "claimable": self.claimable,
+                "remediation": self.remediation}
 
 
 FINGERPRINTS: tuple[Fingerprint, ...] = (
@@ -141,6 +151,28 @@ FINGERPRINTS: tuple[Fingerprint, ...] = (
                 ("Hmmm....we're having trouble finding that one.",)),
     Fingerprint("Zendesk", ("zendesk.com",),
                 ("Help Center Closed", "Oops, this help center no longer exists")),
+    Fingerprint("Firebase Hosting", ("firebaseapp.com", "web.app"),
+                ("Site Not Found", "Firebase Hosting"), False, "hosting", True),
+    Fingerprint("GitBook", ("gitbook.io",), ("Domain not found",), False, "docs", True),
+    Fingerprint("ReadMe", ("readme.io",), ("Project not found",), False, "docs", True),
+    Fingerprint("Bubble", ("bubbleapps.io",), ("App not found",), False, "app-builder", True),
+    Fingerprint("Deno Deploy", ("deno.dev",), ("Deployment not found",), False, "hosting", True),
+    Fingerprint("Fly.io", ("fly.dev",), ("404 Not Found",), False, "hosting", None),
+    Fingerprint("Render", ("onrender.com",), ("Service Not Found",), False, "hosting", True),
+    Fingerprint("Railway", ("up.railway.app",), ("Application not found",), False, "hosting", True),
+    Fingerprint("Cloudflare Pages", ("pages.dev",), ("Deployment not found",), False, "hosting", True),
+    Fingerprint("Notion", ("notion.site",), ("Page not found",), False, "docs", None),
+    Fingerprint("Framer", ("framer.website",), ("Page not found",), False, "website-builder", True),
+    Fingerprint("AWS CloudFront", ("cloudfront.net",),
+                ("Bad request", "ERROR: The request could not be satisfied"), False, "cdn", None),
+    Fingerprint("Google Cloud Storage", ("storage.googleapis.com",),
+                ("NoSuchBucket", "The specified bucket does not exist"), False, "storage", True),
+    Fingerprint("Azure Front Door", ("azurefd.net",), (), True, "cdn", True),
+    Fingerprint("Azure API Management", ("azure-api.net",), (), True, "api", True),
+    Fingerprint("DigitalOcean App Platform", ("ondigitalocean.app",),
+                ("App not found",), False, "hosting", True),
+    Fingerprint("Supabase", ("supabase.co",), ("Project not found",), False, "backend", None),
+    Fingerprint("Vercel Blob", ("public.blob.vercel-storage.com",), (), True, "storage", None),
 )
 
 
@@ -181,3 +213,8 @@ def match_body(fp: Fingerprint, body: str | None) -> str | None:
         elif signature.lower() in lowered:
             return signature
     return None
+
+
+def fingerprint_catalog() -> list[dict]:
+    """Machine-readable catalog for reports, demos and integrations."""
+    return [fp.to_dict() for fp in FINGERPRINTS]

@@ -11,3 +11,9 @@ report.txt
 proxies.txt
 .DS_Store
 .env
+report.html
+report.md
+report.sarif
+state.json
+changes.json
+fingerprints.json

@@ -8,6 +8,7 @@ from typing import Callable
 
 from .dns import DNSResolver
 from .fingerprints import match_body, match_service
+from .claim import assess_claimability
 from .net import Fetcher, redact_proxy
 
 VULNERABLE = "VULNERABLE"
@@ -32,6 +33,13 @@ class CheckResult:
     target_nxdomain: bool = False
     detail: str = ""
     proxy_used: str | None = None
+    confidence: int = 0
+    risk: str = "unknown"
+    claimability: str = "unknown"
+    claim_guidance: str = ""
+    remediation: str = ""
+    evidence: list[str] = field(default_factory=list)
+    checked_at: str = ""
 
     def to_dict(self) -> dict:
         data = asdict(self)
@@ -54,6 +62,7 @@ class Checker:
         if final.error and not chain:
             result.status = ERROR
             result.detail = final.error
+            self._score(result, None)
             return result
         if not chain:
             if final.rcode not in (0, 3):
@@ -62,10 +71,12 @@ class Checker:
                 result.status = ERROR
                 result.detail = (f"DNS query failed ({final.rcode_name}); "
                                  "verdict unknown, retry later")
+                self._score(result, None)
                 return result
             result.status = NO_CNAME
             result.detail = ("host does not resolve (NXDOMAIN)"
                              if final.nxdomain else "no CNAME record")
+            self._score(result, None)
             return result
 
         target = chain[-1]
@@ -116,7 +127,43 @@ class Checker:
         else:
             result.status = NOT_VULNERABLE
             result.detail = f"CNAME target {target} resolves normally"
+        self._score(result, fp)
         return result
+
+    @staticmethod
+    def _score(result, fp):
+        from datetime import datetime, timezone
+        result.checked_at = datetime.now(timezone.utc).isoformat()
+        result.evidence = []
+        if result.cname_chain:
+            result.evidence.append("CNAME chain: " + " -> ".join(result.cname_chain))
+        if result.service:
+            result.evidence.append(f"Known takeover-prone service: {result.service}")
+        if result.target_nxdomain:
+            result.evidence.append("CNAME target returned NXDOMAIN")
+        if result.fingerprint:
+            result.evidence.append(f"Unclaimed-resource fingerprint matched: {result.fingerprint}")
+        if result.http_status:
+            result.evidence.append(f"HTTP status: {result.http_status}")
+        if result.status == VULNERABLE and result.fingerprint:
+            result.confidence, result.risk = 95, "critical"
+        elif result.status == VULNERABLE:
+            result.confidence, result.risk = 85, "high"
+        elif result.status == POTENTIAL and result.target_nxdomain:
+            result.confidence, result.risk = 65, "medium"
+        elif result.status == POTENTIAL:
+            result.confidence, result.risk = 45, "medium"
+        elif result.status == ERROR:
+            result.confidence, result.risk = 10, "unknown"
+        elif result.status == NOT_VULNERABLE:
+            result.confidence, result.risk = 80, "low"
+        else:
+            result.confidence, result.risk = 70, "low"
+        result.claimability, result.claim_guidance = assess_claimability(
+            result.status, result.service, result.fingerprint,
+            result.target_nxdomain, fp.claimable if fp else None)
+        result.remediation = (fp.remediation if fp else
+            "Remove the dangling DNS record or point it at a resource you control.")
 
     def _fetch_host(self, host: str):
         fetch = self.fetcher.fetch(f"https://{host}/")

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import csv
+import html
 import json
 from datetime import datetime, timezone
 from pathlib import Path
@@ -35,9 +36,11 @@ def render_result(result: CheckResult, palette: Palette) -> str:
     chain = " -> ".join(result.cname_chain) if result.cname_chain else "-"
     service = palette.accent(f"[{result.service}]") if result.service else ""
     bar = palette.rgb("│", *bg)
+    meta = f"confidence {result.confidence}% | risk {result.risk} | claimability {result.claimability}"
     return (f"{icon} {pill} {palette.bold(result.host)} {service}\n"
             f"   {bar} {palette.dim('CNAME:')} {palette.cyan(chain)}\n"
-            f"   {bar} {palette.dim(result.detail)}")
+            f"   {bar} {palette.dim(result.detail)}\n"
+            f"   {bar} {palette.dim(meta)}")
 
 
 def render_summary(results: list[CheckResult], palette: Palette) -> str:
@@ -53,7 +56,7 @@ def render_summary(results: list[CheckResult], palette: Palette) -> str:
     rows = [
         "",
         "  " + top,
-        row(palette.gradient("👻 OrphanDNS summary"), 20),
+        row(palette.gradient("OrphanDNS DNS Takeover Watch summary"), 36),
         row(palette.dim("─" * (width - 6)), width - 6),
         row(f"🔥 Vulnerable      : {palette.red(str(summary[VULNERABLE]))}", 24),
         row(f"⚠️  Potential       : {palette.yellow(str(summary[POTENTIAL]))}", 24),
@@ -97,6 +100,7 @@ def write_report(results: list[CheckResult], path: str | Path,
     if fmt == "json":
         payload = {
             "tool": "OrphanDNS",
+            "edition": "DNS Takeover Watch",
             "version": __version__,
             "author": "Muhammad Naseer",
             "target": target,
@@ -107,7 +111,8 @@ def write_report(results: list[CheckResult], path: str | Path,
         path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
     elif fmt == "csv":
         fields = ["host", "status", "service", "cname_chain", "http_status",
-                  "final_url", "fingerprint", "target_nxdomain", "detail"]
+                  "final_url", "fingerprint", "target_nxdomain", "confidence",
+                  "risk", "claimability", "detail", "remediation", "checked_at"]
         with path.open("w", newline="", encoding="utf-8") as handle:
             writer = csv.DictWriter(handle, fieldnames=fields)
             writer.writeheader()
@@ -121,6 +126,65 @@ def write_report(results: list[CheckResult], path: str | Path,
         text = "\n\n".join(render_result(r, palette) for r in results)
         text += "\n" + render_summary(results, palette)
         path.write_text(text, encoding="utf-8")
+    elif fmt in ("md", "markdown"):
+        lines = ["# OrphanDNS DNS Takeover Watch report", "",
+                 f"Target: {target or 'host list'}", "",
+                 "| Host | Status | Service | Confidence | Risk | Claimability | CNAME |",
+                 "|---|---|---|---:|---|---|---|"]
+        for r in results:
+            chain = " -> ".join(r.cname_chain) or "-"
+            lines.append(f"| {r.host} | {r.status} | {r.service or '-'} | {r.confidence}% | {r.risk} | {r.claimability} | {chain} |")
+        lines += ["", "## Findings", ""]
+        for r in results:
+            if r.status in (VULNERABLE, POTENTIAL, ERROR):
+                lines += [f"### {r.host} ({r.status})", "", r.detail, "",
+                          f"- Evidence: {'; '.join(r.evidence) or 'none'}",
+                          f"- Claim guidance: {r.claim_guidance}",
+                          f"- Remediation: {r.remediation}", ""]
+        path.write_text("\n".join(lines), encoding="utf-8")
+    elif fmt == "html":
+        rows = "".join(
+            f"<tr><td>{html.escape(r.host)}</td><td>{html.escape(r.status)}</td>"
+            f"<td>{html.escape(r.service or '-')}</td><td>{r.confidence}%</td>"
+            f"<td>{html.escape(r.risk)}</td><td>{html.escape(r.claimability)}</td>"
+            f"<td>{html.escape(' -> '.join(r.cname_chain) or '-')}</td>"
+            f"<td>{html.escape(r.detail)}</td></tr>" for r in results)
+        doc = ("<!doctype html><html lang='en'><head><meta charset='utf-8'>"
+               "<meta name='viewport' content='width=device-width,initial-scale=1'>"
+               "<title>OrphanDNS DNS Takeover Watch report</title>"
+               "<style>body{font-family:Inter,system-ui,sans-serif;background:#070b16;color:#e8eefc;margin:0;padding:32px}"
+               "table{border-collapse:collapse;width:100%;background:#0d1528}th,td{padding:10px;border-bottom:1px solid #22304f;text-align:left;vertical-align:top}"
+               "th{color:#37e6ff}h1{margin:0 0 8px}.muted{color:#9fb0cc}</style></head><body>"
+               f"<h1>OrphanDNS DNS Takeover Watch</h1><p class='muted'>Target: {html.escape(str(target or 'host list'))} | "
+               f"Generated: {datetime.now(timezone.utc).isoformat()}</p>"
+               "<table><thead><tr><th>Host</th><th>Status</th><th>Service</th><th>Confidence</th><th>Risk</th>"
+               f"<th>Claimability</th><th>CNAME</th><th>Detail</th></tr></thead><tbody>{rows}</tbody></table>"
+               "<p class='muted'>Passive evidence only. OrphanDNS never claims resources. Verify manually and report responsibly.</p>"
+               "</body></html>")
+        path.write_text(doc, encoding="utf-8")
+    elif fmt == "sarif":
+        rules = [{"id": "orphandns/subdomain-takeover", "name": "SubdomainTakeover",
+                  "shortDescription": {"text": "Dangling DNS record may allow subdomain takeover"},
+                  "fullDescription": {"text": "CNAME points at an unclaimed or dangling third-party resource."},
+                  "help": {"text": "Remove the dangling DNS record or reclaim the resource on the provider."}}]
+        sarif_results = []
+        for r in results:
+            if r.status not in (VULNERABLE, POTENTIAL):
+                continue
+            sarif_results.append({
+                "ruleId": "orphandns/subdomain-takeover",
+                "level": "error" if r.status == VULNERABLE else "warning",
+                "message": {"text": f"{r.host}: {r.detail}"},
+                "locations": [{"physicalLocation": {"artifactLocation": {"uri": r.host}}}],
+                "properties": {"status": r.status, "service": r.service,
+                               "confidence": r.confidence, "risk": r.risk,
+                               "claimability": r.claimability,
+                               "cname_chain": r.cname_chain, "evidence": r.evidence}})
+        payload = {"$schema": "https://json.schemastore.org/sarif-2.1.0.json", "version": "2.1.0",
+                   "runs": [{"tool": {"driver": {"name": "OrphanDNS", "version": __version__,
+                             "informationUri": "https://github.com/solohackerzorg/orphandns",
+                             "rules": rules}}, "results": sarif_results}]}
+        path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
     else:
-        raise ValueError(f"unsupported report format: {fmt} (use json, csv or txt)")
+        raise ValueError(f"unsupported report format: {fmt} (use json, csv, txt, md, html or sarif)")
     return path

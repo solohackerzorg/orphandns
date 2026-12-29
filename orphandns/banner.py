@@ -137,10 +137,8 @@ def banner(palette: Palette | None = None) -> str:
         f"  {p.dim('|')}  {p.bold('Subdomain Takeover Checker')}",
         f"        Created by {p.accent(__author__)}"
         f"  {p.dim('|')}  {p.blue('github.com/solohackerzorg')}",
-        "        " + p.dim("Auto subdomain discovery  •  CNAME analysis  •  "
-                           "Fingerprint matching"),
-        "        " + p.dim("Proxy rotation  •  User-Agent switcher  •  "
-                           "JSON / CSV / TXT reports"),
+        "        " + p.dim("Auto discovery  •  Claimability  •  Monitoring diffs"),
+        "        " + p.dim("79 fingerprints  •  SARIF / HTML / Markdown reports"),
         "        " + p.dim(_RULE),
         "        " + p.yellow(
             "⚠  Use only on domains you own or are authorised to test."),
