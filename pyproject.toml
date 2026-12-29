@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "orphandns"
 version = "1.0.1"
-description = "OrphanDNS: automated subdomain takeover checker with auto subdomain discovery, dangling CNAME detection, fingerprint matching, proxy rotation and a User-Agent switcher."
+description = "OrphanDNS: open source subdomain takeover checker with auto subdomain discovery, dangling CNAME detection, fingerprint matching, proxy rotation and a User-Agent switcher."
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }
@@ -13,9 +13,12 @@ authors = [{ name = "Muhammad Naseer" }]
 keywords = [
     "subdomain-takeover",
     "subdomain-enumeration",
+    "subdomain-discovery",
     "dangling-dns",
-    "cname",
+    "cname-takeover",
     "dns-security",
+    "certificate-transparency",
+    "passive-dns",
     "bug-bounty",
     "recon",
     "osint",

@@ -1,10 +1,12 @@
-# OrphanDNS: Automated Subdomain Takeover Checker with Auto Subdomain Discovery
+# OrphanDNS: Open Source Subdomain Takeover Checker with Auto Subdomain Discovery
 
-[![Tests](https://github.com/solohackerzorg/orphandns/actions/workflows/tests.yml/badge.svg)](https://github.com/solohackerzorg/orphandns/actions/workflows/tests.yml)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue.svg)](https://www.python.org/)
+[![OrphanDNS tests status](https://github.com/solohackerzorg/orphandns/actions/workflows/tests.yml/badge.svg)](https://github.com/solohackerzorg/orphandns/actions/workflows/tests.yml)
+[![OrphanDNS MIT license](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![OrphanDNS requires Python 3.10 or newer](https://img.shields.io/badge/python-3.10%2B-blue.svg)](https://www.python.org/)
 
 **OrphanDNS is a free, zero-dependency Python subdomain takeover checker that finds subdomains automatically from a single root domain, follows every CNAME chain, detects dangling DNS records, and matches unclaimed-service fingerprints for 60+ cloud services, with optional proxy rotation and an automatic User-Agent switcher.**
+
+It is built for bug bounty hunters and security engineers who need to find orphaned DNS records before an attacker claims the subdomain.
 
 Give it one domain and it does the rest. Already have your own subdomain lists? Point it at a `.txt` file, or at a whole directory of `.txt` lists, and it checks those instead. No proxies? No problem, the hunt runs direct. Proxies dead mid-hunt? It falls back to a direct connection instead of stopping.
 
@@ -205,7 +207,7 @@ No. Proxies are optional. Without them OrphanDNS connects directly; with them, r
 
 ### Is OrphanDNS legal to use?
 
-Use it only on domains you own or are explicitly authorised to test, such as in-scope bug bounty programmes. Always verify a finding manually and report it responsibly. Never claim a resource on someone else's subdomain without permission.
+Only on domains you own or are explicitly authorised to test, such as in-scope bug bounty programmes. Always verify a finding manually and report it responsibly. Never claim a resource on someone else's subdomain without permission.
 
 ## Development
 
@@ -223,6 +225,15 @@ The test suite is fully offline: DNS packet parsing, fingerprint matching, list 
 - Additional service fingerprints from community research
 - Watch mode: scheduled re-checks with diff alerts for new dangling records
 - SARIF output for security tooling pipelines
+
+## Related open source tools
+
+More free, open source security and developer tools by the same author:
+
+- [LeakLynx secrets scanner](https://github.com/solohackerzorg/leaklynx): find leaked API keys, tokens and passwords in code, staged changes and git history before they reach GitHub.
+- [NetDoctor domain health checker](https://github.com/solohackerzorg/netdoctor): check DNS, email authentication, TLS and domain health in one place. [Live demo](https://solohackerzorg.github.io/netdoctor/).
+- [PR Tracker GitHub pull request tracker](https://github.com/solohackerzorg/pr-tracker): track your open source pull requests across repositories. [Live demo](https://solohackerzorg.github.io/pr-tracker/).
+- [Muhammad Naseer on GitHub](https://github.com/solohackerzorg): author profile with more security tools and open source contributions.
 
 ## License
 
