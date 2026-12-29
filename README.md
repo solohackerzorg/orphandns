@@ -23,7 +23,7 @@ A subdomain takeover happens when a subdomain's DNS record, usually a CNAME, sti
 - **Full CNAME chain analysis**: follows multi-hop CNAME chains with a built-in, dependency-free DNS client. No dnspython, no external tools.
 - **Dangling DNS detection**: CNAME targets that return NXDOMAIN are flagged even when the service is unknown.
 - **60+ service fingerprints**: GitHub Pages, GitLab Pages, Heroku, AWS S3, Azure (Websites, CloudApp, Traffic Manager, Blob, CDN), Shopify, Fastly, Pantheon, Tumblr, WordPress.com, Ghost, Surge, Netlify, Vercel, Zendesk, Freshdesk, Help Scout, Read the Docs and many more.
-- **Honest verdicts**: `VULNERABLE` only when the service's own unclaimed-page fingerprint matches (or a known NXDOMAIN-vulnerable target is dangling). Everything else promising is `POTENTIAL`, so you verify manually instead of reporting false positives.
+- **Honest verdicts**: `VULNERABLE` only when the service's own unclaimed-page fingerprint matches (or a known NXDOMAIN-vulnerable target is dangling). Everything else promising is `POTENTIAL`, so you verify manually instead of reporting false positives. A failed DNS lookup (SERVFAIL, timeout, truncated answer) is reported as `ERROR`, never as safe.
 - **Proxy rotation (optional)**: give a proxy list and requests rotate through it; dead proxies are benched automatically. Give no list, or lose every proxy, and the hunt continues direct. Use `--proxy-strict` if you never want a direct fallback.
 - **Automatic User-Agent switcher**: realistic browser User-Agents rotate per request. Pin your own with `--user-agent`, or turn rotation off.
 - **Rate-limit resilient discovery**: if one source is limited or down, the others still run and the partial result is used. Re-running never re-checks duplicate hosts.
@@ -92,7 +92,7 @@ orphandns
 
         👻  Every orphaned subdomain tells a story. Find it before attackers do.
 
-        OrphanDNS v1.0.0  |  Subdomain Takeover Checker
+        OrphanDNS v1.0.1  |  Subdomain Takeover Checker
         Created by Muhammad Naseer  |  github.com/solohackerzorg
 
   🌐 No proxies given; running on a direct connection.
@@ -172,7 +172,7 @@ http://5.6.7.8:3128
 http://user:pass@9.10.11.12:8080
 ```
 
-Proxies are always optional. Without a list the hunt runs direct; with a list, proxies rotate, dead ones are benched, and if all of them die the hunt falls back to direct rather than stopping (unless `--proxy-strict` is set).
+Proxy passwords are redacted in every report. Proxies are always optional. Without a list the hunt runs direct; with a list, proxies rotate, dead ones are benched, and if all of them die the hunt falls back to direct rather than stopping (unless `--proxy-strict` is set).
 
 ## Who is this for?
 

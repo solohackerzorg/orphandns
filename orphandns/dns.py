@@ -76,17 +76,33 @@ def _read_name(data: bytes, offset: int) -> tuple[str, int]:
             if hops > 20:
                 raise ValueError("DNS compression loop")
             continue
+        if length > 63:
+            raise ValueError("invalid DNS label length")
         offset += 1
+        if offset + length > len(data):
+            raise ValueError("truncated DNS label")
         labels.append(data[offset:offset + length].decode("utf-8", "replace"))
         offset += length
     return ".".join(labels), end
 
 
-def parse_response(data: bytes, name: str) -> DNSAnswer:
+def parse_response(data: bytes, name: str,
+                   expected_txid: int | None = None) -> DNSAnswer:
     if len(data) < 12:
         return DNSAnswer(name, 0, error="short DNS response")
-    _txid, flags, qdcount, ancount, _ns, _ar = struct.unpack(">HHHHHH", data[:12])
+    txid, flags, qdcount, ancount, _ns, _ar = struct.unpack(">HHHHHH", data[:12])
     answer = DNSAnswer(name=name, qtype=0, rcode=flags & 0x000F)
+    if expected_txid is not None and txid != expected_txid:
+        answer.error = "DNS response transaction ID mismatch"
+        return answer
+    if not flags & 0x8000:
+        answer.error = "DNS packet is not a response (QR bit clear)"
+        return answer
+    if flags & 0x0200:
+        # Truncated UDP answer: the records we need may be missing, so this
+        # must never be read as "no CNAME". Caller retries / falls to DoH.
+        answer.error = "truncated DNS response (TC bit set)"
+        return answer
     offset = 12
     try:
         for _ in range(qdcount):
@@ -98,6 +114,8 @@ def parse_response(data: bytes, name: str) -> DNSAnswer:
                 ">HHIH", data[offset:offset + 10])
             offset += 10
             rdata_start = offset
+            if rdata_start + rdlength > len(data):
+                raise ValueError("truncated DNS record")
             if rtype == TYPE_CNAME:
                 target, _ = _read_name(data, offset)
                 answer.cnames.append(target.rstrip(".").lower())
@@ -107,7 +125,7 @@ def parse_response(data: bytes, name: str) -> DNSAnswer:
                 answer.addresses.append(
                     socket.inet_ntop(socket.AF_INET6, data[offset:offset + 16]))
             offset = rdata_start + rdlength
-    except (ValueError, struct.error, IndexError) as exc:
+    except (ValueError, struct.error, IndexError, OSError) as exc:
         answer.error = f"DNS parse error: {exc}"
     return answer
 
@@ -156,7 +174,7 @@ class DNSResolver:
 
     def query(self, name: str, qtype: int = TYPE_CNAME) -> DNSAnswer:
         name = name.strip().lower().rstrip(".")
-        packet, _txid = build_query(name, qtype)
+        packet, txid = build_query(name, qtype)
         last_error = None
         servers = () if self._udp_blocked else self.servers
         for server in servers:
@@ -164,9 +182,25 @@ class DNSResolver:
                 with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
                     sock.settimeout(self.timeout)
                     sock.sendto(packet, (server, 53))
-                    data, _addr = sock.recvfrom(4096)
-                answer = parse_response(data, name)
+                    # Ignore packets that are not from the resolver we asked
+                    # or do not carry our transaction ID (spoofed / stray).
+                    for _ in range(5):
+                        data, addr = sock.recvfrom(4096)
+                        if addr[0] != server:
+                            continue
+                        answer = parse_response(data, name,
+                                                expected_txid=txid)
+                        if answer.error and "transaction ID" in answer.error:
+                            continue
+                        break
+                    else:
+                        raise OSError("no valid DNS response from resolver")
                 answer.qtype = qtype
+                if answer.error:
+                    # Parse failure / truncation: try the next resolver,
+                    # then DoH, instead of reporting a false verdict.
+                    last_error = answer.error
+                    continue
                 return answer
             except OSError as exc:
                 last_error = str(exc)
@@ -202,5 +236,17 @@ class DNSResolver:
         return chain, final
 
     def resolves(self, name: str) -> DNSAnswer:
-        """A-record answer for a name (used to spot dangling targets)."""
-        return self.query(name, TYPE_A)
+        """Address answer for a name (used to spot dangling targets).
+
+        Checks A first, then AAAA, so an IPv6-only target is not mistaken
+        for a dangling one.
+        """
+        answer = self.query(name, TYPE_A)
+        if answer.error or answer.nxdomain or answer.addresses:
+            return answer
+        v6 = self.query(name, TYPE_AAAA)
+        if v6.addresses:
+            answer.addresses = v6.addresses
+        elif v6.error or v6.rcode not in (0, 3):
+            return v6
+        return answer

@@ -36,7 +36,10 @@ def parse_host_lines(lines) -> list[str]:
     hosts: list[str] = []
     seen: set[str] = set()
     for line in lines:
-        for chunk in re.split(r"[,\s;]+", str(line)):
+        # Strip comments before splitting, otherwise hosts mentioned in a
+        # comment ("# old.example.com removed") leak into the check list.
+        uncommented = str(line).split("#", 1)[0]
+        for chunk in re.split(r"[,\s;]+", uncommented):
             host = clean_hostname(chunk)
             if host and host not in seen:
                 seen.add(host)

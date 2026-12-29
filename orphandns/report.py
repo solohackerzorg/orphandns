@@ -77,6 +77,18 @@ def render_summary(results: list[CheckResult], palette: Palette) -> str:
     return "\n".join(rows)
 
 
+def _csv_safe(value):
+    """Neutralise spreadsheet formula injection in CSV cells.
+
+    Hostnames and DNS-derived text are attacker-influenced; a cell starting
+    with =, +, - or @ would execute as a formula when the report is opened
+    in a spreadsheet.
+    """
+    if isinstance(value, str) and value[:1] in ("=", "+", "-", "@", "\t", "\r"):
+        return "'" + value
+    return value
+
+
 def write_report(results: list[CheckResult], path: str | Path,
                  fmt: str | None = None, target: str | None = None) -> Path:
     path = Path(path)
@@ -102,7 +114,8 @@ def write_report(results: list[CheckResult], path: str | Path,
             for result in results:
                 row = result.to_dict()
                 row["cname_chain"] = " -> ".join(result.cname_chain)
-                writer.writerow({key: row.get(key) for key in fields})
+                writer.writerow({key: _csv_safe(row.get(key))
+                                 for key in fields})
     elif fmt == "txt":
         palette = Palette(enabled=False)
         text = "\n\n".join(render_result(r, palette) for r in results)

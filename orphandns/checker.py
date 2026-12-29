@@ -8,7 +8,7 @@ from typing import Callable
 
 from .dns import DNSResolver
 from .fingerprints import match_body, match_service
-from .net import Fetcher
+from .net import Fetcher, redact_proxy
 
 VULNERABLE = "VULNERABLE"
 POTENTIAL = "POTENTIAL"
@@ -34,7 +34,10 @@ class CheckResult:
     proxy_used: str | None = None
 
     def to_dict(self) -> dict:
-        return asdict(self)
+        data = asdict(self)
+        # Never write proxy credentials into a report file.
+        data["proxy_used"] = redact_proxy(data.get("proxy_used"))
+        return data
 
 
 class Checker:
@@ -53,6 +56,13 @@ class Checker:
             result.detail = final.error
             return result
         if not chain:
+            if final.rcode not in (0, 3):
+                # SERVFAIL / REFUSED / ... is a DNS failure, not evidence
+                # that the host has no CNAME.
+                result.status = ERROR
+                result.detail = (f"DNS query failed ({final.rcode_name}); "
+                                 "verdict unknown, retry later")
+                return result
             result.status = NO_CNAME
             result.detail = ("host does not resolve (NXDOMAIN)"
                              if final.nxdomain else "no CNAME record")
@@ -66,6 +76,8 @@ class Checker:
 
         target_answer = self.resolver.resolves(target)
         result.target_nxdomain = target_answer.nxdomain
+        target_dns_error = bool(target_answer.error) or \
+            target_answer.rcode not in (0, 3)
 
         if self.check_http:
             fetch = self._fetch_host(host)
@@ -89,6 +101,14 @@ class Checker:
                              "no unclaimed fingerprint seen; verify manually")
             if result.target_nxdomain:
                 result.detail += "; target is NXDOMAIN"
+            if target_dns_error:
+                result.detail += "; target DNS lookup failed, retry later"
+        elif target_dns_error:
+            # A failed lookup must never be reported as "resolves normally".
+            result.status = ERROR
+            result.detail = (f"CNAME target {target} could not be resolved "
+                             f"({target_answer.error or target_answer.rcode_name}); "
+                             "verdict unknown, retry later")
         elif result.target_nxdomain:
             result.status = POTENTIAL
             result.detail = (f"CNAME target {target} is NXDOMAIN "

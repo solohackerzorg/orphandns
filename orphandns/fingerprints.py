@@ -8,6 +8,7 @@ as POTENTIAL so a human can verify before reporting.
 """
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 
 
@@ -28,7 +29,7 @@ FINGERPRINTS: tuple[Fingerprint, ...] = (
                 ("Repository not found",)),
     Fingerprint("Heroku", ("herokuapp.com", "herokudns.com", "herokussl.com"),
                 ("No such app", "herokucdn.com/error-pages/no-such-app.html")),
-    Fingerprint("AWS S3", ("s3.amazonaws.com", "s3-website", "amazonaws.com"),
+    Fingerprint("AWS S3", ("s3.amazonaws.com", "s3-website"),
                 ("NoSuchBucket", "The specified bucket does not exist")),
     Fingerprint("AWS Elastic Beanstalk", ("elasticbeanstalk.com",), (), True),
     Fingerprint("Azure Websites", ("azurewebsites.net",),
@@ -154,9 +155,12 @@ def match_service(cname_target: str | None) -> Fingerprint | None:
             if target == suffix or target.endswith("." + suffix):
                 return fp
             # Regional endpoints such as s3-website-us-east-1.amazonaws.com
-            # carry the marker inside a label rather than as a full suffix.
+            # carry the marker at the start of a label rather than as a full
+            # suffix. Anchor it there so unrelated labels that merely contain
+            # the marker (nots3-websiteevil) do not match.
             if "." not in suffix and any(
-                    suffix in label for label in target.split(".")):
+                    label == suffix or label.startswith(suffix + "-")
+                    for label in target.split(".")):
                 return fp
     return None
 
@@ -167,9 +171,13 @@ def match_body(fp: Fingerprint, body: str | None) -> str | None:
         return None
     lowered = body.lower()
     for signature in fp.body_signatures:
-        # A couple of signatures contain ".*" as a loose marker; treat the
-        # literal parts as a plain substring check to stay dependency-free.
-        needle = signature.replace(".*", " ").strip().lower()
-        if needle and needle in lowered:
+        if ".*" in signature:
+            # Wildcard signature, e.g. Ngrok's "Tunnel .* not found" where the
+            # tunnel hostname sits between the literal parts.
+            pattern = ".*".join(re.escape(part)
+                                 for part in signature.lower().split(".*"))
+            if re.search(pattern, lowered, re.DOTALL):
+                return signature
+        elif signature.lower() in lowered:
             return signature
     return None

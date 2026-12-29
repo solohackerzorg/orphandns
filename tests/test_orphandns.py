@@ -195,3 +195,95 @@ class TestReport(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestCycle1Regressions(unittest.TestCase):
+    def test_comment_lines_do_not_leak_hosts(self):
+        hosts = parse_host_lines([
+            "# old.example.com removed",
+            "a.example.com # b.example.com note",
+            "c.example.com",
+        ])
+        self.assertEqual(hosts, ["a.example.com", "c.example.com"])
+
+    def test_ngrok_wildcard_signature_matches_real_body(self):
+        fp = match_service("abc123.ngrok.io")
+        self.assertTrue(match_body(fp, "Tunnel abc123.ngrok.io not found"))
+
+    def test_s3_suffix_does_not_match_unrelated_amazonaws(self):
+        self.assertIsNone(
+            match_service("ec2-1-2-3-4.compute-1.amazonaws.com"))
+        self.assertIsNone(match_service("nots3-websiteevil.example.com"))
+        self.assertEqual(
+            match_service("bucket.s3-website-us-east-1.amazonaws.com").service,
+            "AWS S3")
+
+    def test_truncated_a_record_does_not_crash(self):
+        header = struct.pack(">HHHHHH", 1, 0x8180, 1, 1, 0, 0)
+        question = b"\x03www\x07example\x03com\x00" + struct.pack(">HH", 1, 1)
+        answer = b"\xc0\x0c" + struct.pack(">HHIH", 1, 1, 300, 4) + b"\x01\x02"
+        parsed = parse_response(header + question + answer, "www.example.com")
+        self.assertTrue(parsed.error)
+        self.assertEqual(parsed.addresses, [])
+
+    def test_mismatched_txid_and_truncation_flag_rejected(self):
+        header = struct.pack(">HHHHHH", 0x9999, 0x8180, 1, 0, 0, 0)
+        question = b"\x03www\x07example\x03com\x00" + struct.pack(">HH", 5, 1)
+        parsed = parse_response(header + question, "www.example.com",
+                                expected_txid=0x1234)
+        self.assertTrue(parsed.error)
+        header_tc = struct.pack(">HHHHHH", 0x1234, 0x8380, 1, 0, 0, 0)
+        parsed_tc = parse_response(header_tc + question, "www.example.com",
+                                   expected_txid=0x1234)
+        self.assertTrue(parsed_tc.error)
+
+    def test_servfail_is_error_not_no_cname_or_safe(self):
+        from orphandns.checker import ERROR
+
+        class ServFailResolver:
+            def cname_chain(self, host):
+                return [], DNSAnswer(host, 5, rcode=2)
+
+            def resolves(self, name):
+                return DNSAnswer(name, 1, rcode=2)
+
+        checker = Checker(resolver=ServFailResolver(),
+                          fetcher=FakeFetcher(""))
+        self.assertEqual(checker.check("www.example.com").status, ERROR)
+
+        class ServFailTarget:
+            def cname_chain(self, host):
+                return ["gone.example.net"], DNSAnswer(host, 5)
+
+            def resolves(self, name):
+                return DNSAnswer(name, 1, rcode=2)
+
+        checker = Checker(resolver=ServFailTarget(),
+                          fetcher=FakeFetcher(""))
+        self.assertEqual(checker.check("www.example.com").status, ERROR)
+
+    def test_proxy_credentials_redacted_in_report_dict(self):
+        from orphandns.checker import CheckResult
+        result = CheckResult(
+            host="a.example.com",
+            proxy_used="http://user:secretpass@1.2.3.4:8080")
+        self.assertNotIn("secretpass", result.to_dict()["proxy_used"])
+        self.assertIn("1.2.3.4:8080", result.to_dict()["proxy_used"])
+
+    def test_proxy_validation_rejects_garbage(self):
+        self.assertIsNone(normalise_proxy("http://"))
+        self.assertIsNone(normalise_proxy("http://host:notaport"))
+        self.assertIsNone(normalise_proxy("just-a-word"))
+        self.assertEqual(normalise_proxy("user:pass@1.2.3.4:8080"),
+                         "http://user:pass@1.2.3.4:8080")
+
+    def test_csv_formula_injection_neutralised(self):
+        from orphandns.checker import CheckResult
+        results = [CheckResult(host="a.example.com", status=POTENTIAL,
+                               detail="=2+5+cmd|' /C calc'!A0")]
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "report.csv"
+            write_report(results, out)
+            text = out.read_text()
+            self.assertNotIn(",=2+5", text)
+            self.assertIn("'=2+5", text)

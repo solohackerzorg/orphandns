@@ -117,7 +117,10 @@ class Discoverer:
         url = template.format(domain=urllib.parse.quote(root))
         last_error = None
         for attempt in range(self.retries + 1):
-            result = self.fetcher.fetch(url)
+            # crt.sh / certspotter answers for large domains easily exceed
+            # the fingerprint body limit; truncating them would lose
+            # the whole source to a JSON parse error.
+            result = self.fetcher.fetch(url, max_bytes=16_777_216)
             if result.error is None and result.status and result.status < 400:
                 try:
                     return SourceResult(name, parser(result.body, root))

@@ -14,6 +14,7 @@ import random
 import ssl
 import threading
 import urllib.error
+import urllib.parse
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
@@ -57,9 +58,13 @@ class UserAgentSwitcher:
 
 
 def normalise_proxy(raw: str) -> str | None:
-    """Accept host:port, user:pass@host:port or scheme://... forms."""
+    """Accept host:port, user:pass@host:port or scheme://... forms.
+
+    Entries without a real host and port are rejected here instead of
+    failing mysteriously on every request.
+    """
     value = raw.strip()
-    if not value or value.startswith("#"):
+    if not value or value.startswith("#") or any(c.isspace() for c in value):
         return None
     if "://" not in value:
         value = "http://" + value
@@ -67,7 +72,34 @@ def normalise_proxy(raw: str) -> str | None:
     if scheme not in {"http", "https"}:
         # SOCKS needs a third-party library; skip it rather than crash.
         return None
+    try:
+        parsed = urllib.parse.urlparse(value)
+        port = parsed.port
+    except ValueError:
+        return None
+    if not parsed.hostname or not port or not (1 <= port <= 65535):
+        return None
+    if parsed.path not in ("", "/"):
+        return None
     return value
+
+
+def redact_proxy(proxy: str | None) -> str | None:
+    """Proxy URL with any password removed, safe for reports and logs."""
+    if not proxy:
+        return proxy
+    try:
+        parsed = urllib.parse.urlparse(proxy)
+    except ValueError:
+        return proxy
+    if not parsed.password:
+        return proxy
+    user = urllib.parse.quote(parsed.username or "", safe="")
+    host = parsed.hostname or ""
+    netloc = f"{user}:***@{host}"
+    if parsed.port:
+        netloc += f":{parsed.port}"
+    return urllib.parse.urlunparse(parsed._replace(netloc=netloc))
 
 
 def load_proxies(path: str | Path | None = None,
@@ -144,7 +176,9 @@ class Fetcher:
         self._ssl.verify_mode = ssl.CERT_NONE
 
     def _open_once(self, url: str, proxy: str | None,
-                   user_agent: str) -> FetchResult:
+                   user_agent: str,
+                   max_bytes: int | None = None) -> FetchResult:
+        limit = self.max_bytes if max_bytes is None else max_bytes
         request = urllib.request.Request(url, headers={
             "User-Agent": user_agent,
             "Accept": "text/html,application/xhtml+xml,application/json,*/*;q=0.8",
@@ -157,28 +191,29 @@ class Fetcher:
         opener = urllib.request.build_opener(*handlers)
         try:
             with opener.open(request, timeout=self.timeout) as response:
-                raw = response.read(self.max_bytes)
+                raw = response.read(limit)
                 return FetchResult(
                     url=url, status=response.status,
                     body=raw.decode("utf-8", "replace"),
-                    final_url=response.geturl(), proxy_used=proxy,
+                    final_url=response.geturl(), proxy_used=redact_proxy(proxy),
                     user_agent=user_agent)
         except urllib.error.HTTPError as exc:
             # A 404 body is exactly where takeover fingerprints live.
             try:
-                raw = exc.read(self.max_bytes)
+                raw = exc.read(limit)
             except Exception:
                 raw = b""
             return FetchResult(
                 url=url, status=exc.code,
                 body=raw.decode("utf-8", "replace"),
                 final_url=exc.geturl() if hasattr(exc, "geturl") else url,
-                proxy_used=proxy, user_agent=user_agent)
+                proxy_used=redact_proxy(proxy), user_agent=user_agent)
         except Exception as exc:  # DNS, TLS, timeout, proxy refusal...
             return FetchResult(url=url, error=f"{type(exc).__name__}: {exc}",
-                               proxy_used=proxy, user_agent=user_agent)
+                               proxy_used=redact_proxy(proxy),
+                               user_agent=user_agent)
 
-    def fetch(self, url: str) -> FetchResult:
+    def fetch(self, url: str, max_bytes: int | None = None) -> FetchResult:
         user_agent = self.ua.next()
         attempts: list[str | None] = []
         if len(self.proxies):
@@ -194,7 +229,7 @@ class Fetcher:
 
         last: FetchResult | None = None
         for proxy in attempts:
-            result = self._open_once(url, proxy, user_agent)
+            result = self._open_once(url, proxy, user_agent, max_bytes)
             if result.error is None:
                 return result
             last = result

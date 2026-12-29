@@ -89,11 +89,11 @@ Only test domains you own or are authorised to test.""")
                         help="pin one User-Agent instead of rotating")
     parser.add_argument("--no-ua-rotate", action="store_true",
                         help="disable the User-Agent switcher")
-    parser.add_argument("-t", "--threads", type=int, default=20,
+    parser.add_argument("-t", "--threads", type=_bounded_int(1, 200), default=20,
                         help="parallel checks (default: 20)")
-    parser.add_argument("--timeout", type=float, default=8.0,
+    parser.add_argument("--timeout", type=_positive_float, default=8.0,
                         help="per-request timeout seconds (default: 8)")
-    parser.add_argument("--delay", type=float, default=0.0,
+    parser.add_argument("--delay", type=_non_negative_float, default=0.0,
                         help="delay between checks in single-thread mode")
     parser.add_argument("--dns-server", action="append", default=[],
                         help="DNS resolver to query, repeatable "
@@ -148,11 +148,39 @@ def _interactive(palette: Palette) -> argparse.Namespace | None:
         return None
 
 
+def _bounded_int(low: int, high: int):
+    def parse(value: str) -> int:
+        number = int(value)
+        if not low <= number <= high:
+            raise argparse.ArgumentTypeError(
+                f"must be between {low} and {high}")
+        return number
+    return parse
+
+
+def _positive_float(value: str) -> float:
+    number = float(value)
+    if number <= 0:
+        raise argparse.ArgumentTypeError("must be greater than 0")
+    return number
+
+
+def _non_negative_float(value: str) -> float:
+    number = float(value)
+    if number < 0:
+        raise argparse.ArgumentTypeError("must be 0 or greater")
+    return number
+
+
 def run(args: argparse.Namespace) -> int:
     palette = Palette(colours_enabled(args.no_color))
     if not args.no_banner:
         print(banner(palette))
 
+    if args.domain and args.domain_opt and \
+            clean_hostname(args.domain) != clean_hostname(args.domain_opt):
+        print(palette.red("  Give the domain once, not two different domains."))
+        return 2
     root = clean_hostname(args.domain_opt or args.domain or "")
     if (args.domain or args.domain_opt) and not root:
         print(palette.red("  Invalid domain given."))
@@ -191,6 +219,12 @@ def run(args: argparse.Namespace) -> int:
         unknown = [s for s in sources if s not in ALL_SOURCES]
         if unknown:
             print(palette.yellow(f"  ⚠ Unknown sources ignored: {', '.join(unknown)}"))
+        sources = [s for s in sources if s in ALL_SOURCES]
+        if not sources:
+            print(palette.red(
+                "  No valid discovery sources. Choose from: "
+                + ", ".join(ALL_SOURCES) + " (or use --no-discover)."))
+            return 2
         print(f"\n  🔎 {palette.heading('Discovering subdomains')} "
               f"{palette.dim('of')} {palette.bold(root)} "
               f"{palette.dim('from ' + str(len(sources)) + ' sources...')}")
