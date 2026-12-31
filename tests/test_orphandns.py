@@ -332,3 +332,120 @@ class TestTakeoverWatchV2(unittest.TestCase):
         self.assertGreaterEqual(len(FINGERPRINTS), 79)
         self.assertEqual(match_service("app.onrender.com").service, "Render")
         self.assertTrue(all(item["remediation"] for item in fingerprint_catalog()))
+
+
+class TestCycle9Regressions(unittest.TestCase):
+    def test_unrelated_answer_records_ignored(self):
+        header = struct.pack(">HHHHHH", 1, 0x8180, 1, 1, 0, 0)
+        question = b"\x03www\x07example\x03com\x00" + struct.pack(">HH", 5, 1)
+        answer = (b"\x05other\x03net\x00" + struct.pack(">HHIH", 5, 1, 300, 13)
+                  + b"\x04user\x06github\x02io\x00")
+        parsed = parse_response(header + question + answer, "www.example.com")
+        self.assertEqual(parsed.cnames, [])
+        wrong_q = b"\x05other\x03net\x00" + struct.pack(">HH", 5, 1)
+        parsed = parse_response(header + wrong_q + answer, "www.example.com")
+        self.assertTrue(parsed.error)
+
+    def test_generic_signature_is_potential_not_vulnerable(self):
+        checker = Checker(resolver=FakeResolver(["app.fly.dev"]),
+                          fetcher=FakeFetcher("<h1>404 Not Found</h1>"))
+        result = checker.check("www.example.com")
+        self.assertEqual(result.status, POTENTIAL)
+        self.assertEqual(result.weak_fingerprint, "404 Not Found")
+        self.assertEqual(result.confidence, 60)
+
+    def test_s3_regional_endpoints_match(self):
+        for target in ("bucket.s3.us-east-1.amazonaws.com",
+                       "bucket.s3-eu-west-1.amazonaws.com",
+                       "bucket.s3.dualstack.ap-south-1.amazonaws.com"):
+            self.assertEqual(match_service(target).service, "AWS S3", target)
+        self.assertIsNone(
+            match_service("bucket.s3.us-east-1.amazonaws.com.evil.com"))
+
+    def test_nodata_target_is_potential(self):
+        class NoData(FakeResolver):
+            def resolves(self, name):
+                return DNSAnswer(name, 1, rcode=0, addresses=[])
+        checker = Checker(resolver=NoData(["gone.example.net"]),
+                          fetcher=FakeFetcher(""))
+        self.assertEqual(checker.check("www.example.com").status, POTENTIAL)
+
+    def test_incomplete_chain_is_error(self):
+        from orphandns.checker import ERROR
+        from orphandns.dns import DNSResolver
+        resolver = DNSResolver(servers=(), doh_fallback=False)
+        answers = {"a.example.com": DNSAnswer("a", 5, cnames=["b.example.com"]),
+                   "b.example.com": DNSAnswer("b", 5, cnames=["a.example.com"])}
+        resolver.query = lambda name, qtype=5: answers[name]
+        chain, final = resolver.cname_chain("a.example.com")
+        self.assertIn("loop", final.error)
+
+        class BrokenChain(FakeResolver):
+            def cname_chain(self, host):
+                return ["x.example.net"], DNSAnswer(host, 5, error="timeout")
+        checker = Checker(resolver=BrokenChain([]), fetcher=FakeFetcher(""))
+        self.assertEqual(checker.check("www.example.com").status, ERROR)
+
+    def test_redirect_away_fingerprint_downgraded(self):
+        class RedirectFetcher:
+            def fetch(self, url):
+                from orphandns.net import FetchResult
+                return FetchResult(
+                    url=url, status=404,
+                    body="There isn't a GitHub Pages site here.",
+                    final_url="https://unrelated.example.org/")
+        checker = Checker(resolver=FakeResolver(["user.github.io"]),
+                          fetcher=RedirectFetcher())
+        self.assertEqual(checker.check("www.example.com").status, POTENTIAL)
+
+    def test_redirect_to_non_public_blocked(self):
+        from orphandns.net import _SafeRedirectHandler
+        import urllib.error
+        handler = _SafeRedirectHandler(allow_non_public=False)
+        with self.assertRaises(urllib.error.URLError):
+            handler.redirect_request(None, None, 302, "", {},
+                                     "http://169.254.169.254/latest/")
+
+    def test_inputs_and_discovery_boundaries(self):
+        from orphandns.discovery import parse_rapiddns
+        self.assertIsNone(clean_hostname("**..example.com"))
+        self.assertIsNone(clean_hostname("*example.com"))
+        self.assertEqual(
+            parse_rapiddns("a.example.com.evil.com b.example.com",
+                           "example.com"),
+            ["b.example.com"])
+
+    def test_state_validation_and_atomic_save(self):
+        from orphandns.checker import CheckResult
+        from orphandns.watch import load_state, save_state
+        with tempfile.TemporaryDirectory() as tmp:
+            bad = Path(tmp) / "bad.json"
+            for payload in ("[1,2]", '{"results":[1]}', '{"results":"x"}'):
+                bad.write_text(payload)
+                with self.assertRaises(ValueError):
+                    load_state(bad)
+            state = Path(tmp) / "state.json"
+            save_state([CheckResult(host="a.example.com", status=NO_CNAME)],
+                       state)
+            self.assertIn("a.example.com", load_state(state)["results"])
+            self.assertEqual(list(Path(tmp).glob("*.tmp")), [])
+
+    def test_report_escaping_and_redaction(self):
+        from orphandns.checker import CheckResult
+        from orphandns.net import normalise_proxy, redact_proxy
+        result = CheckResult(
+            host="a.example.com", status=POTENTIAL,
+            detail="x | y\n## injected",
+            final_url="https://user:secret@x.example.com/")
+        self.assertNotIn("secret", result.to_dict()["final_url"])
+        with tempfile.TemporaryDirectory() as tmp:
+            md = Path(tmp) / "r.md"
+            write_report([result], md)
+            self.assertNotIn("\n## injected", md.read_text())
+            csv_out = Path(tmp) / "r.csv"
+            write_report([CheckResult(host="a.example.com", status=POTENTIAL,
+                                      detail="  =2+5")], csv_out)
+            self.assertIn("'  =2+5", csv_out.read_text())
+        self.assertEqual(redact_proxy("http://user:pass@host:notaport"),
+                         "<redacted proxy>")
+        self.assertIsNone(normalise_proxy("http://1.2.3.4:8080?x=1"))

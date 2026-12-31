@@ -22,7 +22,9 @@ def clean_hostname(raw: str) -> str | None:
     if "://" in value:
         value = urlparse(value).hostname or ""
     value = value.split("/", 1)[0].split(":", 1)[0]
-    value = value.strip().lower().rstrip(".").lstrip("*.")
+    value = value.strip().lower().rstrip(".")
+    if value.startswith("*."):
+        value = value[2:]  # one wildcard label only, not "**.." garbage
     if not value or value.replace(".", "").isdigit():
         return None  # bare IP addresses have no CNAME to check
     try:

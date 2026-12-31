@@ -82,7 +82,9 @@ def parse_urlscan(body: str, root: str) -> list[str]:
 
 def parse_rapiddns(body: str, root: str) -> list[str]:
     import re
-    names = re.findall(r"([a-z0-9_.-]+\." + re.escape(root) + r")", body.lower())
+    # Tokenise first: a substring regex would carve a.example.com out of
+    # a.example.com.evil.com and invent a host that was never listed.
+    names = re.findall(r"[a-z0-9_.-]+", body.lower())
     return _extract(names, root)
 
 

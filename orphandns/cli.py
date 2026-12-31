@@ -101,8 +101,11 @@ Only test domains you own or are authorised to test.""")
     parser.add_argument("--delay", type=_non_negative_float, default=0.0,
                         help="delay between checks in single-thread mode")
     parser.add_argument("--dns-server", action="append", default=[],
-                        help="DNS resolver to query, repeatable "
-                             "(default: 1.1.1.1, 8.8.8.8, 9.9.9.9)")
+                        help="DNS resolver IP or hostname to query, repeatable "
+                             "(default: 1.1.1.1, 8.8.8.8, 9.9.9.9; a custom "
+                             "resolver disables the public DoH fallback)")
+    parser.add_argument("--no-doh", action="store_true",
+                        help="never fall back to public DNS-over-HTTPS")
     parser.add_argument("--no-http", action="store_true",
                         help="DNS-only check, skip HTTP fingerprinting")
     parser.add_argument("-o", "--output",
@@ -198,8 +201,12 @@ def _non_negative_float(value: str) -> float:
 
 def run(args: argparse.Namespace) -> int:
     if getattr(args, "export_fingerprints", None):
-        Path(args.export_fingerprints).write_text(
-            json.dumps(fingerprint_catalog(), indent=2), encoding="utf-8")
+        try:
+            Path(args.export_fingerprints).write_text(
+                json.dumps(fingerprint_catalog(), indent=2), encoding="utf-8")
+        except OSError as exc:
+            print(f"Could not save fingerprint catalog: {exc}")
+            return 1
         print(f"Fingerprint catalog saved: {args.export_fingerprints} ({len(FINGERPRINTS)} services)")
         return 0
     if getattr(args, "list_fingerprints", False):
@@ -308,8 +315,12 @@ def run(args: argparse.Namespace) -> int:
     # --- check ------------------------------------------------------------
     servers = tuple(args.dns_server) or ("1.1.1.1", "8.8.8.8", "9.9.9.9")
     checker = Checker(
-        resolver=DNSResolver(servers=servers,
-                             timeout=min(args.timeout, 6.0)),
+        resolver=DNSResolver(
+            servers=servers, timeout=min(args.timeout, 6.0),
+            # A user-chosen resolver (split-horizon, internal, privacy)
+            # must not silently leak queries to public DoH providers.
+            doh_fallback=not getattr(args, "no_doh", False)
+            and not args.dns_server),
         fetcher=fetcher, check_http=not args.no_http)
     print(f"\n  👻 {palette.heading('Checking')} "
           f"{palette.bold(str(len(hosts)))} {palette.dim('host(s) with')} "
@@ -344,8 +355,13 @@ def run(args: argparse.Namespace) -> int:
             print(f"     {change['kind']}: {change['host']} "
                   f"{change['from_status']} -> {change['to_status']}")
         if getattr(args, "changes_output", None):
-            Path(args.changes_output).write_text(
-                json.dumps(alert_payload(changes, root or None), indent=2), encoding="utf-8")
+            try:
+                Path(args.changes_output).write_text(
+                    json.dumps(alert_payload(changes, root or None), indent=2),
+                    encoding="utf-8")
+            except OSError as exc:
+                print(palette.red(f"  Could not save changes: {exc}"))
+                return 1
         if getattr(args, "webhook", None) and risky:
             if not args.webhook.lower().startswith("https://"):
                 print(palette.red("  Webhook must use HTTPS; alert not sent."))

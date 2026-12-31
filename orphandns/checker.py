@@ -7,9 +7,9 @@ from dataclasses import asdict, dataclass, field
 from typing import Callable
 
 from .dns import DNSResolver
-from .fingerprints import match_body, match_service
+from .fingerprints import match_body, match_service, match_weak_body
 from .claim import assess_claimability
-from .net import Fetcher, redact_proxy
+from .net import Fetcher, redact_proxy, redact_url
 
 VULNERABLE = "VULNERABLE"
 POTENTIAL = "POTENTIAL"
@@ -30,6 +30,8 @@ class CheckResult:
     http_status: int | None = None
     final_url: str | None = None
     fingerprint: str | None = None
+    weak_fingerprint: str | None = None
+    http_error: bool = False
     target_nxdomain: bool = False
     detail: str = ""
     proxy_used: str | None = None
@@ -45,6 +47,7 @@ class CheckResult:
         data = asdict(self)
         # Never write proxy credentials into a report file.
         data["proxy_used"] = redact_proxy(data.get("proxy_used"))
+        data["final_url"] = redact_url(data.get("final_url"))
         return data
 
 
@@ -59,10 +62,12 @@ class Checker:
         result = CheckResult(host=host)
         chain, final = self.resolver.cname_chain(host)
         result.cname_chain = chain
-        if final.error and not chain:
+        if final.error:
             result.status = ERROR
+            # An incomplete chain (loop, too long, mid-chain DNS failure)
+            # is unknown even when some hops were seen.
             result.detail = final.error
-            self._score(result, None)
+            self._score(result, match_service(chain[-1]) if chain else None)
             return result
         if not chain:
             if final.rcode not in (0, 3):
@@ -79,6 +84,12 @@ class Checker:
             self._score(result, None)
             return result
 
+        if final.rcode not in (0, 3):
+            result.status = ERROR
+            result.detail = (f"DNS query failed mid-chain ({final.rcode_name}); "
+                             "verdict unknown, retry later")
+            self._score(result, match_service(chain[-1]))
+            return result
         target = chain[-1]
         fp = match_service(target) or next(
             (match_service(hop) for hop in chain if match_service(hop)), None)
@@ -95,8 +106,16 @@ class Checker:
             result.http_status = fetch.status
             result.final_url = fetch.final_url
             result.proxy_used = fetch.proxy_used
+            result.http_error = bool(fetch.error)
             if fp:
                 result.fingerprint = match_body(fp, fetch.body)
+                result.weak_fingerprint = match_weak_body(fp, fetch.body)
+                if result.fingerprint and not self._same_site(
+                        host, target, fp, fetch.final_url):
+                    # The fingerprint page was served after a redirect to an
+                    # unrelated host; that proves nothing about this CNAME.
+                    result.weak_fingerprint = result.fingerprint
+                    result.fingerprint = None
 
         if fp and result.fingerprint:
             result.status = VULNERABLE
@@ -110,6 +129,9 @@ class Checker:
             result.status = POTENTIAL
             result.detail = (f"CNAME points to {fp.service} ({target}) but "
                              "no unclaimed fingerprint seen; verify manually")
+            if result.weak_fingerprint:
+                result.detail += ("; only a generic fingerprint matched "
+                                  f"({result.weak_fingerprint})")
             if result.target_nxdomain:
                 result.detail += "; target is NXDOMAIN"
             if target_dns_error:
@@ -124,9 +146,17 @@ class Checker:
             result.status = POTENTIAL
             result.detail = (f"CNAME target {target} is NXDOMAIN "
                              "(dangling record, unknown service)")
+        elif not target_answer.addresses:
+            # NODATA: the name exists but has no A/AAAA address, so nothing
+            # is actually served there. Never call that "resolves normally".
+            result.status = POTENTIAL
+            result.detail = (f"CNAME target {target} has no A or AAAA "
+                             "address (dangling record, unknown service)")
         else:
             result.status = NOT_VULNERABLE
             result.detail = f"CNAME target {target} resolves normally"
+            if result.http_error:
+                result.detail += "; HTTP check failed, fingerprint unknown"
         self._score(result, fp)
         return result
 
@@ -143,6 +173,11 @@ class Checker:
             result.evidence.append("CNAME target returned NXDOMAIN")
         if result.fingerprint:
             result.evidence.append(f"Unclaimed-resource fingerprint matched: {result.fingerprint}")
+        if result.weak_fingerprint:
+            result.evidence.append(
+                f"Generic fingerprint matched (weak evidence): {result.weak_fingerprint}")
+        if result.http_error:
+            result.evidence.append("HTTP check failed; no fingerprint evidence")
         if result.http_status:
             result.evidence.append(f"HTTP status: {result.http_status}")
         if result.status == VULNERABLE and result.fingerprint:
@@ -151,10 +186,14 @@ class Checker:
             result.confidence, result.risk = 85, "high"
         elif result.status == POTENTIAL and result.target_nxdomain:
             result.confidence, result.risk = 65, "medium"
+        elif result.status == POTENTIAL and result.weak_fingerprint:
+            result.confidence, result.risk = 60, "medium"
         elif result.status == POTENTIAL:
             result.confidence, result.risk = 45, "medium"
         elif result.status == ERROR:
             result.confidence, result.risk = 10, "unknown"
+        elif result.status == NOT_VULNERABLE and result.http_error:
+            result.confidence, result.risk = 55, "low"
         elif result.status == NOT_VULNERABLE:
             result.confidence, result.risk = 80, "low"
         else:
@@ -164,6 +203,21 @@ class Checker:
             result.target_nxdomain, fp.claimable if fp else None)
         result.remediation = (fp.remediation if fp else
             "Remove the dangling DNS record or point it at a resource you control.")
+
+    @staticmethod
+    def _same_site(host: str, target: str, fp, final_url: str | None) -> bool:
+        if not final_url:
+            return True
+        from urllib.parse import urlparse
+        final_host = (urlparse(final_url).hostname or "").lower().rstrip(".")
+        if not final_host:
+            return True
+        host = host.lower().rstrip(".")
+        if final_host in (host, target) or final_host.endswith("." + host) \
+                or host.endswith("." + final_host):
+            return True
+        return any(final_host == suffix or final_host.endswith("." + suffix)
+                   for suffix in fp.cname_suffixes)
 
     def _fetch_host(self, host: str):
         fetch = self.fetcher.fetch(f"https://{host}/")

@@ -1,6 +1,8 @@
 """Monitoring state, baseline diffs and alert payloads."""
 from __future__ import annotations
 import json
+import os
+import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 from . import __version__
@@ -16,13 +18,38 @@ def snapshot(results, target=None):
 
 def save_state(results, path, target=None):
     path = Path(path); path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(snapshot(results, target), indent=2), encoding="utf-8")
+    # Atomic replace: a crash mid-write must not corrupt the baseline the
+    # next monitoring run diffs against.
+    fd, tmp = tempfile.mkstemp(dir=str(path.parent), suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(json.dumps(snapshot(results, target), indent=2))
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
     return path
 
 def load_state(path):
     data = json.loads(Path(path).read_text(encoding="utf-8"))
-    if isinstance(data.get("results"), list):
-        data["results"] = {r["host"]: r for r in data["results"]}
+    if not isinstance(data, dict):
+        raise ValueError("baseline state must be a JSON object")
+    results = data.get("results", {})
+    if isinstance(results, list):
+        normalised = {}
+        for entry in results:
+            if not isinstance(entry, dict) or not isinstance(entry.get("host"), str):
+                raise ValueError("baseline results entries must be objects with a host")
+            normalised[entry["host"]] = entry
+        data["results"] = normalised
+    elif isinstance(results, dict):
+        if not all(isinstance(v, dict) for v in results.values()):
+            raise ValueError("baseline results values must be objects")
+    else:
+        raise ValueError("baseline results must be an object or a list")
     return data
 
 def diff_results(results, baseline):

@@ -18,6 +18,13 @@ A subdomain takeover starts with an orphaned DNS record: a CNAME still points at
 
 OrphanDNS never registers or claims a resource. It collects passive evidence, explains how strong that evidence is and leaves verification and reporting to a human.
 
+## What is new in v2.1
+
+- **Weak-evidence tier:** generic signatures such as a plain "404 Not Found" score `POTENTIAL` (confidence 60), never `VULNERABLE` alone; fingerprints served after a redirect to an unrelated host are downgraded too.
+- **S3 regional endpoints** (`bucket.s3.us-east-1.amazonaws.com` and dualstack forms) are recognised.
+- **Stricter DNS validation:** answers must match the question asked, CNAME loops report `ERROR`, and NODATA targets report `POTENTIAL`.
+- **`--no-doh`** and custom `--dns-server` resolvers never leak queries to public DNS-over-HTTPS.
+
 ## What is new in v2
 
 - **Monitoring state and baseline diffs:** save one run, diff the next, and see new hosts, escalations, CNAME changes and removed hosts.
@@ -112,7 +119,7 @@ Watch diff: 3 change(s), 1 risky
 | `NO_CNAME` | No CNAME record, or the host itself is NXDOMAIN. |
 | `ERROR` | DNS evidence was incomplete. This is unknown, never safe. |
 
-Confidence is an evidence score, not a guarantee: fingerprint-confirmed findings score 95, NXDOMAIN-vulnerable findings 85, dangling potential findings 65 and service-only leads 45.
+Confidence is an evidence score, not a guarantee: fingerprint-confirmed findings score 95, NXDOMAIN-vulnerable findings 85, dangling potential findings 65, generic-fingerprint leads 60 and service-only leads 45.
 
 ## Reports and monitoring
 
@@ -159,7 +166,8 @@ Network and output:
   --proxy-strict          never fall back to direct
   -t, --threads N         parallel checks (default: 20)
   --timeout SECONDS       per-request timeout (default: 8)
-  --dns-server IP         resolver, repeatable
+  --dns-server IP         resolver IP or hostname, repeatable (disables DoH fallback)
+  --no-doh                never fall back to public DNS-over-HTTPS
   --no-http               DNS-only check
   -o, --output FILE       json, csv, txt, md, html or sarif report
   --list-fingerprints     print the 79-service catalog

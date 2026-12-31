@@ -43,10 +43,16 @@ class DNSAnswer:
 def build_query(name: str, qtype: int, txid: int | None = None) -> tuple[bytes, int]:
     txid = secrets.randbits(16) if txid is None else txid
     header = struct.pack(">HHHHHH", txid, 0x0100, 1, 0, 0, 0)  # RD set
-    qname = b"".join(
-        struct.pack("B", len(label)) + label.encode("idna")
-        for label in name.rstrip(".").split(".") if label
-    ) + b"\x00"
+    labels = [label for label in name.rstrip(".").split(".") if label]
+    if not labels or len(name.rstrip(".")) > 253:
+        raise ValueError("invalid DNS name")
+    encoded = []
+    for label in labels:
+        raw = label.encode("idna")
+        if not 1 <= len(raw) <= 63:
+            raise ValueError("invalid DNS label length")
+        encoded.append(struct.pack("B", len(raw)) + raw)
+    qname = b"".join(encoded) + b"\x00"
     return header + qname + struct.pack(">HH", qtype, CLASS_IN), txid
 
 
@@ -81,13 +87,20 @@ def _read_name(data: bytes, offset: int) -> tuple[str, int]:
         offset += 1
         if offset + length > len(data):
             raise ValueError("truncated DNS label")
-        labels.append(data[offset:offset + length].decode("utf-8", "replace"))
+        # DNS labels are attacker-influenced bytes; never let control
+        # characters (terminal escapes, newlines) reach reports or stdout.
+        text = data[offset:offset + length].decode("utf-8", "replace")
+        labels.append("".join(ch if ch.isprintable() else "?" for ch in text))
         offset += length
-    return ".".join(labels), end
+    name = ".".join(labels)
+    if len(name) > 253:
+        raise ValueError("DNS name too long")
+    return name, end
 
 
 def parse_response(data: bytes, name: str,
-                   expected_txid: int | None = None) -> DNSAnswer:
+                   expected_txid: int | None = None,
+                   expected_qtype: int | None = None) -> DNSAnswer:
     if len(data) < 12:
         return DNSAnswer(name, 0, error="short DNS response")
     txid, flags, qdcount, ancount, _ns, _ar = struct.unpack(">HHHHHH", data[:12])
@@ -98,35 +111,74 @@ def parse_response(data: bytes, name: str,
     if not flags & 0x8000:
         answer.error = "DNS packet is not a response (QR bit clear)"
         return answer
+    if flags & 0x7800:
+        answer.error = "DNS response has a non-zero opcode"
+        return answer
     if flags & 0x0200:
         # Truncated UDP answer: the records we need may be missing, so this
         # must never be read as "no CNAME". Caller retries / falls to DoH.
         answer.error = "truncated DNS response (TC bit set)"
         return answer
+    wanted = name.strip().lower().rstrip(".")
     offset = 12
+    records: list[tuple[str, int, str]] = []
     try:
-        for _ in range(qdcount):
-            _qname, offset = _read_name(data, offset)
-            offset += 4
+        if qdcount != 1:
+            raise ValueError("DNS response must echo exactly one question")
+        qname, offset = _read_name(data, offset)
+        if offset + 4 > len(data):
+            raise ValueError("truncated DNS question")
+        qtype, qclass = struct.unpack(">HH", data[offset:offset + 4])
+        offset += 4
+        # A packet answering a different question (stale, spoofed or a
+        # resolver mix-up) must never produce a verdict for this host.
+        if qname.lower().rstrip(".") != wanted or qclass != CLASS_IN:
+            raise ValueError("DNS response question does not match the query")
+        if expected_qtype is not None and qtype != expected_qtype:
+            raise ValueError("DNS response question type does not match the query")
         for _ in range(ancount):
-            _rname, offset = _read_name(data, offset)
-            rtype, _rclass, _ttl, rdlength = struct.unpack(
+            rname, offset = _read_name(data, offset)
+            if offset + 10 > len(data):
+                raise ValueError("truncated DNS record header")
+            rtype, rclass, _ttl, rdlength = struct.unpack(
                 ">HHIH", data[offset:offset + 10])
             offset += 10
             rdata_start = offset
             if rdata_start + rdlength > len(data):
                 raise ValueError("truncated DNS record")
-            if rtype == TYPE_CNAME:
-                target, _ = _read_name(data, offset)
-                answer.cnames.append(target.rstrip(".").lower())
-            elif rtype == TYPE_A and rdlength == 4:
-                answer.addresses.append(socket.inet_ntoa(data[offset:offset + 4]))
-            elif rtype == TYPE_AAAA and rdlength == 16:
-                answer.addresses.append(
-                    socket.inet_ntop(socket.AF_INET6, data[offset:offset + 16]))
+            if rclass == CLASS_IN:
+                owner = rname.lower().rstrip(".")
+                if rtype == TYPE_CNAME:
+                    target, _ = _read_name(data, offset)
+                    records.append((owner, rtype, target.rstrip(".").lower()))
+                elif rtype == TYPE_A and rdlength == 4:
+                    records.append((owner, rtype,
+                                    socket.inet_ntoa(data[offset:offset + 4])))
+                elif rtype == TYPE_AAAA and rdlength == 16:
+                    records.append((owner, rtype, socket.inet_ntop(
+                        socket.AF_INET6, data[offset:offset + 16])))
             offset = rdata_start + rdlength
     except (ValueError, struct.error, IndexError, OSError) as exc:
         answer.error = f"DNS parse error: {exc}"
+        return answer
+    # Only records owned by the queried name, or reached through its CNAME
+    # chain inside this answer, count. Unrelated records a resolver (or a
+    # spoofed packet) stuffed into the answer section are ignored.
+    cname_map = {owner: value for owner, rtype, value in records
+                 if rtype == TYPE_CNAME}
+    reachable = {wanted}
+    current = wanted
+    while current in cname_map:
+        target = cname_map[current]
+        if target in reachable:
+            break
+        answer.cnames.append(target)
+        reachable.add(target)
+        current = target
+    for owner, rtype, value in records:
+        if rtype in (TYPE_A, TYPE_AAAA) and owner in reachable \
+                and value not in answer.addresses:
+            answer.addresses.append(value)
     return answer
 
 
@@ -139,6 +191,7 @@ class DNSResolver:
         self.timeout = timeout
         self.doh_fallback = doh_fallback
         self._udp_blocked = False
+        self._server_ips: dict[str, str] = {}
 
     def _query_doh(self, name: str, qtype: int) -> DNSAnswer:
         """DNS-over-HTTPS fallback for networks that block UDP port 53."""
@@ -167,29 +220,48 @@ class DNSResolver:
         for record in payload.get("Answer") or []:
             data = str(record.get("data", "")).strip()
             if record.get("type") == TYPE_CNAME:
-                answer.cnames.append(data.rstrip(".").lower())
+                target = data.rstrip(".").lower()
+                if target and all(ch.isprintable() and not ch.isspace()
+                                  for ch in target):
+                    answer.cnames.append(target)
             elif record.get("type") in (TYPE_A, TYPE_AAAA):
+                try:
+                    socket.inet_pton(
+                        socket.AF_INET if record.get("type") == TYPE_A
+                        else socket.AF_INET6, data)
+                except OSError:
+                    continue
                 answer.addresses.append(data)
         return answer
 
     def query(self, name: str, qtype: int = TYPE_CNAME) -> DNSAnswer:
         name = name.strip().lower().rstrip(".")
-        packet, txid = build_query(name, qtype)
+        try:
+            packet, txid = build_query(name, qtype)
+        except (ValueError, UnicodeError) as exc:
+            return DNSAnswer(name, qtype, error=f"invalid DNS name: {exc}")
         last_error = None
         servers = () if self._udp_blocked else self.servers
         for server in servers:
             try:
+                # --dns-server may be a hostname; replies carry an IP, so
+                # resolve first or every answer looks like a stranger's.
+                server_ip = self._server_ips.get(server)
+                if server_ip is None:
+                    server_ip = socket.gethostbyname(server)
+                    self._server_ips[server] = server_ip
                 with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
                     sock.settimeout(self.timeout)
-                    sock.sendto(packet, (server, 53))
+                    sock.sendto(packet, (server_ip, 53))
                     # Ignore packets that are not from the resolver we asked
                     # or do not carry our transaction ID (spoofed / stray).
                     for _ in range(5):
                         data, addr = sock.recvfrom(4096)
-                        if addr[0] != server:
+                        if addr[0] != server_ip:
                             continue
                         answer = parse_response(data, name,
-                                                expected_txid=txid)
+                                                expected_txid=txid,
+                                                expected_qtype=qtype)
                         if answer.error and "transaction ID" in answer.error:
                             continue
                         break
@@ -233,6 +305,15 @@ class DNSResolver:
             chain.append(target)
             seen.add(target)
             current = target
+        if final.cnames and not final.error:
+            # The chain never terminated: either it loops back on itself or
+            # it is longer than max_hops, so chain[-1] is not the real
+            # target. That is unknown, never a verdict.
+            if final.cnames[0] in seen:
+                final.error = "CNAME loop detected; verdict unknown"
+            else:
+                final.error = (f"CNAME chain longer than {max_hops} hops; "
+                               "verdict unknown")
         return chain, final
 
     def resolves(self, name: str) -> DNSAnswer:

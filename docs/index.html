@@ -6,7 +6,14 @@
 <link rel="icon" href="favicon.svg">
 <meta property="og:title" content="OrphanDNS: DNS Takeover Watch">
 <meta property="og:description" content="Find dangling DNS records before attackers claim them.">
-<meta property="og:image" content="social-preview.png">
+<link rel="canonical" href="https://solohackerzorg.github.io/orphandns/">
+<meta property="og:url" content="https://solohackerzorg.github.io/orphandns/">
+<meta property="og:type" content="website">
+<meta property="og:image" content="https://solohackerzorg.github.io/orphandns/logo.svg">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:title" content="OrphanDNS: DNS Takeover Watch">
+<meta name="twitter:description" content="Find dangling DNS records before attackers claim them.">
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"SoftwareApplication","name":"OrphanDNS DNS Takeover Watch","applicationCategory":"SecurityApplication","operatingSystem":"Windows, macOS, Linux","offers":{"@type":"Offer","price":"0","priceCurrency":"USD"},"author":{"@type":"Person","name":"Muhammad Naseer"},"url":"https://solohackerzorg.github.io/orphandns/","codeRepository":"https://github.com/solohackerzorg/orphandns"}</script>
 <style>
 :root{--bg:#070b16;--panel:#0d1528;--line:#22304f;--text:#e8eefc;--muted:#9fb0cc;--cyan:#37e6ff;--violet:#8b6cff;--pink:#ff40c8;--green:#00e68c;--amber:#ffc828;--red:#ff4655}
 *{box-sizing:border-box}body{margin:0;font-family:Inter,system-ui,-apple-system,Segoe UI,sans-serif;background:radial-gradient(900px 500px at 80% -10%,#2a1660 0,transparent 60%),radial-gradient(800px 500px at 0 0,#06384a 0,transparent 55%),var(--bg);color:var(--text)}
@@ -17,7 +24,7 @@ a{color:var(--cyan)} .btn{display:inline-block;padding:11px 18px;border-radius:9
 .card{background:rgba(13,21,40,.92);border:1px solid var(--line);border-radius:18px;padding:20px}.card h3{margin-top:0}.card p{color:var(--muted);line-height:1.55}
 code,pre{font-family:ui-monospace,SFMono-Regular,Consolas,monospace}pre{background:#050914;border:1px solid var(--line);border-radius:14px;padding:16px;overflow:auto;color:#c9f7ff}
 label{display:block;font-weight:700;margin:16px 0 7px}input,textarea,select{width:100%;padding:12px;border-radius:11px;border:1px solid var(--line);background:#050914;color:var(--text);font:inherit}
-button{margin-top:16px;padding:12px 20px;border:0;border-radius:999px;background:linear-gradient(90deg,var(--cyan),var(--pink));font-weight:800;cursor:pointer}
+:focus-visible{outline:3px solid var(--cyan);outline-offset:2px}button{margin-top:16px;padding:12px 20px;border:0;border-radius:999px;background:linear-gradient(90deg,var(--cyan),var(--pink));font-weight:800;cursor:pointer}
 #result{margin-top:18px;padding:18px;border-radius:14px;border:1px solid var(--line);background:#050914;line-height:1.6}.pill{font-weight:900}.vuln{color:var(--red)}.pot{color:var(--amber)}.safe{color:var(--green)}
 footer{color:var(--muted);margin-top:44px;line-height:1.6}@media(max-width:640px){.wrap{padding:18px 14px 48px}nav{align-items:flex-start;flex-direction:column}}
 </style></head><body><div class="wrap">
@@ -43,7 +50,7 @@ orphandns example.com --baseline state.json --state state.json --changes-output 
 </div><script>
 const services=[
 ["GitHub Pages",["github.io"],["There isn't a GitHub Pages site here."],false],
-["Heroku",["herokuapp.com","herokudns.com"],["No such app"],false],
+["Heroku",["herokuapp.com","herokudns.com","herokussl.com"],["No such app"],false],
 ["AWS S3",["s3.amazonaws.com"],["NoSuchBucket","The specified bucket does not exist"],false],
 ["Azure Websites",["azurewebsites.net"],["404 Web Site not found"],false],
 ["Azure CloudApp",["cloudapp.net","cloudapp.azure.com"],[],true],
@@ -58,12 +65,15 @@ function assess(){
  const target=document.getElementById('cname').value.trim().toLowerCase().replace(/\.$/,'');
  const body=document.getElementById('body').value.toLowerCase();
  const nx=document.getElementById('nx').value==='nxdomain';
- const svc=services.find(s=>s[1].some(x=>target===x||target.endsWith('.'+x)));
- const sig=svc&&svc[2].find(x=>body.includes(x.toLowerCase()));
+ const weakSigs=['site not found','firebase hosting','404 not found','page not found'];
+ const svc=/^[^.]+\.s3(\.dualstack)?([.-][a-z0-9-]+)?\.amazonaws\.com$/.test(target)?services[2]
+   :services.find(s=>s[1].some(x=>target===x||target.endsWith('.'+x)));
+ const sig=svc&&svc[2].find(x=>body.includes(x.toLowerCase())&&!weakSigs.includes(x.toLowerCase()));
+ const weak=svc&&svc[2].find(x=>body.includes(x.toLowerCase())&&weakSigs.includes(x.toLowerCase()));
  let status='NOT VULNERABLE',cls='safe',conf=80,claim='not-indicated',detail='No unclaimed-resource evidence in this sample.';
  if(svc&&sig){status='VULNERABLE';cls='vuln';conf=95;claim='likely-claimable';detail=svc[0]+' unclaimed-resource fingerprint matched: '+sig;}
  else if(svc&&svc[3]&&nx){status='VULNERABLE';cls='vuln';conf=85;claim='likely-claimable';detail=svc[0]+' target is NXDOMAIN on an NXDOMAIN-vulnerable service.';}
- else if(svc||nx){status='POTENTIAL';cls='pot';conf=nx?65:45;claim='unknown';detail=(svc?svc[0]+' CNAME found without an unclaimed fingerprint.':'Dangling NXDOMAIN target.')+' Verify manually.';}
+ else if(svc||nx){status='POTENTIAL';cls='pot';conf=nx?65:(weak?60:45);claim='unknown';detail=(svc?svc[0]+' CNAME found '+(weak?'with only a generic fingerprint ('+weak+').':'without an unclaimed fingerprint.'):'Dangling NXDOMAIN target.')+' Verify manually.';}
  document.getElementById('result').innerHTML='<span class="pill '+cls+'">'+status+'</span> &nbsp; Confidence '+conf+'% &nbsp; Claimability: '+claim+'<br>'+detail+'<br><span style="color:#9fb0cc">Passive evidence only. OrphanDNS never claims resources.</span>';
 }
 document.getElementById('check').addEventListener('click',assess);assess();

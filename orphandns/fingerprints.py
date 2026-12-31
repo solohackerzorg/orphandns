@@ -25,6 +25,8 @@ class Fingerprint:
     def to_dict(self) -> dict:
         return {"service": self.service, "cname_suffixes": list(self.cname_suffixes),
                 "body_signatures": list(self.body_signatures),
+                "weak_body_signatures": [s for s in self.body_signatures
+                                         if s.lower() in WEAK_SIGNATURES],
                 "nxdomain_vulnerable": self.nxdomain_vulnerable,
                 "category": self.category, "claimable": self.claimable,
                 "remediation": self.remediation}
@@ -176,11 +178,26 @@ FINGERPRINTS: tuple[Fingerprint, ...] = (
 )
 
 
+# Signatures so generic that a claimed site's own 404 page can contain them.
+# They are evidence for POTENTIAL, never enough alone for VULNERABLE.
+WEAK_SIGNATURES = frozenset({
+    "404 not found", "page not found", "bad request", "data-html-name",
+    "firebase hosting", "site not found", "there's nothing here.",
+})
+
+_S3_REGIONAL = re.compile(
+    r"^[^.]+\.s3(?:\.dualstack)?(?:[.-][a-z0-9-]+)?\.amazonaws\.com$")
+
+
 def match_service(cname_target: str | None) -> Fingerprint | None:
     """Return the known service a CNAME target belongs to, if any."""
     if not cname_target:
         return None
     target = cname_target.strip().lower().rstrip(".")
+    if _S3_REGIONAL.match(target):
+        # bucket.s3.us-east-1.amazonaws.com / bucket.s3-eu-west-1... /
+        # bucket.s3.dualstack.us-east-1... are S3 website/REST endpoints.
+        return next(fp for fp in FINGERPRINTS if fp.service == "AWS S3")
     for fp in FINGERPRINTS:
         for suffix in fp.cname_suffixes:
             suffix = suffix.lower()
@@ -197,12 +214,14 @@ def match_service(cname_target: str | None) -> Fingerprint | None:
     return None
 
 
-def match_body(fp: Fingerprint, body: str | None) -> str | None:
-    """Return the matched signature text, if the page looks unclaimed."""
+def _match_signature(fp: Fingerprint, body: str | None,
+                     weak: bool) -> str | None:
     if not body:
         return None
     lowered = body.lower()
     for signature in fp.body_signatures:
+        if (signature.lower() in WEAK_SIGNATURES) is not weak:
+            continue
         if ".*" in signature:
             # Wildcard signature, e.g. Ngrok's "Tunnel .* not found" where the
             # tunnel hostname sits between the literal parts.
@@ -213,6 +232,16 @@ def match_body(fp: Fingerprint, body: str | None) -> str | None:
         elif signature.lower() in lowered:
             return signature
     return None
+
+
+def match_body(fp: Fingerprint, body: str | None) -> str | None:
+    """Strong unclaimed-resource signature, if the page looks unclaimed."""
+    return _match_signature(fp, body, weak=False)
+
+
+def match_weak_body(fp: Fingerprint, body: str | None) -> str | None:
+    """Generic signature match: a lead for POTENTIAL, never proof alone."""
+    return _match_signature(fp, body, weak=True)
 
 
 def fingerprint_catalog() -> list[dict]:

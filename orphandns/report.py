@@ -87,9 +87,16 @@ def _csv_safe(value):
     with =, +, - or @ would execute as a formula when the report is opened
     in a spreadsheet.
     """
-    if isinstance(value, str) and value[:1] in ("=", "+", "-", "@", "\t", "\r"):
+    if isinstance(value, str) and value.lstrip(" \t\r\n")[:1] in ("=", "+", "-", "@"):
         return "'" + value
     return value
+
+
+def _md_safe(value) -> str:
+    """Flatten attacker-influenced text for Markdown tables and headings."""
+    text = str(value if value is not None else "")
+    text = " ".join(text.splitlines())
+    return text.replace("|", "\\|")
 
 
 def write_report(results: list[CheckResult], path: str | Path,
@@ -133,14 +140,15 @@ def write_report(results: list[CheckResult], path: str | Path,
                  "|---|---|---|---:|---|---|---|"]
         for r in results:
             chain = " -> ".join(r.cname_chain) or "-"
-            lines.append(f"| {r.host} | {r.status} | {r.service or '-'} | {r.confidence}% | {r.risk} | {r.claimability} | {chain} |")
+            lines.append(f"| {_md_safe(r.host)} | {r.status} | {_md_safe(r.service or '-')} | {r.confidence}% | {r.risk} | {r.claimability} | {_md_safe(chain)} |")
         lines += ["", "## Findings", ""]
         for r in results:
             if r.status in (VULNERABLE, POTENTIAL, ERROR):
-                lines += [f"### {r.host} ({r.status})", "", r.detail, "",
-                          f"- Evidence: {'; '.join(r.evidence) or 'none'}",
-                          f"- Claim guidance: {r.claim_guidance}",
-                          f"- Remediation: {r.remediation}", ""]
+                lines += [f"### {_md_safe(r.host)} ({r.status})", "",
+                          _md_safe(r.detail), "",
+                          f"- Evidence: {_md_safe('; '.join(r.evidence) or 'none')}",
+                          f"- Claim guidance: {_md_safe(r.claim_guidance)}",
+                          f"- Remediation: {_md_safe(r.remediation)}", ""]
         path.write_text("\n".join(lines), encoding="utf-8")
     elif fmt == "html":
         rows = "".join(
@@ -154,11 +162,17 @@ def write_report(results: list[CheckResult], path: str | Path,
                "<title>OrphanDNS DNS Takeover Watch report</title>"
                "<style>body{font-family:Inter,system-ui,sans-serif;background:#070b16;color:#e8eefc;margin:0;padding:32px}"
                "table{border-collapse:collapse;width:100%;background:#0d1528}th,td{padding:10px;border-bottom:1px solid #22304f;text-align:left;vertical-align:top}"
+               ".scroll{overflow-x:auto}caption{text-align:left;padding:10px;color:#9fb0cc}"
                "th{color:#37e6ff}h1{margin:0 0 8px}.muted{color:#9fb0cc}</style></head><body>"
                f"<h1>OrphanDNS DNS Takeover Watch</h1><p class='muted'>Target: {html.escape(str(target or 'host list'))} | "
                f"Generated: {datetime.now(timezone.utc).isoformat()}</p>"
-               "<table><thead><tr><th>Host</th><th>Status</th><th>Service</th><th>Confidence</th><th>Risk</th>"
-               f"<th>Claimability</th><th>CNAME</th><th>Detail</th></tr></thead><tbody>{rows}</tbody></table>"
+               f"<p class='muted'>Vulnerable: {summary[VULNERABLE]} | Potential: {summary[POTENTIAL]} | "
+               f"Not vulnerable: {summary[NOT_VULNERABLE]} | No CNAME: {summary[NO_CNAME]} | "
+               f"Errors: {summary[ERROR]} | Total: {summary['TOTAL']}</p>"
+               "<div class='scroll'><table><caption>Per-host takeover check results</caption>"
+               "<thead><tr><th scope='col'>Host</th><th scope='col'>Status</th><th scope='col'>Service</th>"
+               "<th scope='col'>Confidence</th><th scope='col'>Risk</th><th scope='col'>Claimability</th>"
+               f"<th scope='col'>CNAME</th><th scope='col'>Detail</th></tr></thead><tbody>{rows}</tbody></table></div>"
                "<p class='muted'>Passive evidence only. OrphanDNS never claims resources. Verify manually and report responsibly.</p>"
                "</body></html>")
         path.write_text(doc, encoding="utf-8")

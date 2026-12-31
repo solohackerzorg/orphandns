@@ -9,6 +9,7 @@ Proxy rules (by design, so a hunt never dies because of proxies):
 """
 from __future__ import annotations
 
+import ipaddress
 import itertools
 import random
 import ssl
@@ -79,7 +80,7 @@ def normalise_proxy(raw: str) -> str | None:
         return None
     if not parsed.hostname or not port or not (1 <= port <= 65535):
         return None
-    if parsed.path not in ("", "/"):
+    if parsed.path not in ("", "/") or parsed.query or parsed.fragment:
         return None
     return value
 
@@ -90,16 +91,67 @@ def redact_proxy(proxy: str | None) -> str | None:
         return proxy
     try:
         parsed = urllib.parse.urlparse(proxy)
+        password, port = parsed.password, parsed.port
     except ValueError:
-        return proxy
-    if not parsed.password:
+        return "<redacted proxy>"
+    if not password:
         return proxy
     user = urllib.parse.quote(parsed.username or "", safe="")
     host = parsed.hostname or ""
     netloc = f"{user}:***@{host}"
-    if parsed.port:
-        netloc += f":{parsed.port}"
+    if port:
+        netloc += f":{port}"
     return urllib.parse.urlunparse(parsed._replace(netloc=netloc))
+
+
+def redact_url(url: str | None) -> str | None:
+    """URL with any userinfo removed, safe for reports and logs."""
+    if not url:
+        return url
+    try:
+        parsed = urllib.parse.urlparse(url)
+        if not parsed.username and not parsed.password:
+            return url
+        host = parsed.hostname or ""
+        if ":" in host and not host.startswith("["):
+            host = f"[{host}]"
+        netloc = host + (f":{parsed.port}" if parsed.port else "")
+        return urllib.parse.urlunparse(parsed._replace(netloc=netloc))
+    except ValueError:
+        return "<redacted url>"
+
+
+def _is_non_public_host(hostname: str | None) -> bool:
+    if not hostname:
+        return True
+    host = hostname.lower().rstrip(".")
+    if host == "localhost" or host.endswith(".localhost"):
+        return True
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return False  # a name; DNS rebinding is out of scope here
+    return not ip.is_global
+
+
+class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Refuse redirects from a public URL to a non-public address.
+
+    A checked host (or a discovery source) must not be able to bounce the
+    fetcher at loopback, LAN or cloud-metadata addresses. Redirects stay
+    allowed when the user deliberately started from a non-public host.
+    """
+
+    def __init__(self, allow_non_public: bool):
+        self.allow_non_public = allow_non_public
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not self.allow_non_public:
+            host = urllib.parse.urlparse(newurl).hostname
+            if _is_non_public_host(host):
+                raise urllib.error.URLError(
+                    "redirect to a non-public address blocked")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
 def load_proxies(path: str | Path | None = None,
@@ -184,7 +236,9 @@ class Fetcher:
             "Accept": "text/html,application/xhtml+xml,application/json,*/*;q=0.8",
             "Accept-Language": "en-US,en;q=0.9",
         })
-        handlers: list = [urllib.request.HTTPSHandler(context=self._ssl)]
+        start_host = urllib.parse.urlparse(url).hostname
+        handlers: list = [urllib.request.HTTPSHandler(context=self._ssl),
+                          _SafeRedirectHandler(_is_non_public_host(start_host))]
         if proxy:
             handlers.append(urllib.request.ProxyHandler(
                 {"http": proxy, "https": proxy}))
@@ -195,7 +249,8 @@ class Fetcher:
                 return FetchResult(
                     url=url, status=response.status,
                     body=raw.decode("utf-8", "replace"),
-                    final_url=response.geturl(), proxy_used=redact_proxy(proxy),
+                    final_url=redact_url(response.geturl()),
+                    proxy_used=redact_proxy(proxy),
                     user_agent=user_agent)
         except urllib.error.HTTPError as exc:
             # A 404 body is exactly where takeover fingerprints live.
@@ -206,7 +261,8 @@ class Fetcher:
             return FetchResult(
                 url=url, status=exc.code,
                 body=raw.decode("utf-8", "replace"),
-                final_url=exc.geturl() if hasattr(exc, "geturl") else url,
+                final_url=redact_url(
+                    exc.geturl() if hasattr(exc, "geturl") else url),
                 proxy_used=redact_proxy(proxy), user_agent=user_agent)
         except Exception as exc:  # DNS, TLS, timeout, proxy refusal...
             return FetchResult(url=url, error=f"{type(exc).__name__}: {exc}",
