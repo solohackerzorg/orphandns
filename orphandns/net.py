@@ -12,6 +12,7 @@ from __future__ import annotations
 import ipaddress
 import itertools
 import random
+import socket
 import ssl
 import threading
 import urllib.error
@@ -130,8 +131,34 @@ def _is_non_public_host(hostname: str | None) -> bool:
     try:
         ip = ipaddress.ip_address(host)
     except ValueError:
-        return False  # a name; DNS rebinding is out of scope here
+        return False  # a name; resolved addresses are checked separately
     return not ip.is_global
+
+
+def _resolves_to_non_public(hostname: str | None) -> bool:
+    """True when a name is, or resolves to, a non-public address.
+
+    Checked before fetching so a checked subdomain whose A record points
+    at loopback, LAN or cloud-metadata addresses is never fetched by
+    default. A name that does not resolve at all is left to the fetch,
+    which will fail on its own. (A DNS-rebinding race between this check
+    and the connection remains possible; see README responsible use.)
+    """
+    if _is_non_public_host(hostname):
+        return True
+    host = (hostname or "").lower().rstrip(".")
+    try:
+        infos = socket.getaddrinfo(host, None)
+    except (OSError, UnicodeError):
+        return False
+    for info in infos:
+        try:
+            ip = ipaddress.ip_address(info[4][0])
+        except (ValueError, IndexError):
+            continue
+        if not ip.is_global:
+            return True
+    return False
 
 
 class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
@@ -148,7 +175,7 @@ class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         if not self.allow_non_public:
             host = urllib.parse.urlparse(newurl).hostname
-            if _is_non_public_host(host):
+            if _resolves_to_non_public(host):
                 raise urllib.error.URLError(
                     "redirect to a non-public address blocked")
         return super().redirect_request(req, fp, code, msg, headers, newurl)
@@ -217,12 +244,17 @@ class Fetcher:
     def __init__(self, ua_switcher: UserAgentSwitcher | None = None,
                  proxy_pool: ProxyPool | None = None,
                  timeout: float = 8.0, proxy_strict: bool = False,
-                 max_bytes: int = 262_144):
+                 max_bytes: int = 262_144,
+                 allow_private_http: bool = False):
         self.ua = ua_switcher or UserAgentSwitcher()
         self.proxies = proxy_pool or ProxyPool()
         self.timeout = timeout
         self.proxy_strict = proxy_strict
         self.max_bytes = max_bytes
+        # Default-deny: never fetch a host that is or resolves to a
+        # non-public address unless the user explicitly opts in with
+        # --allow-private-http for internal-only hosts.
+        self.allow_private_http = allow_private_http
         self._ssl = ssl.create_default_context()
         self._ssl.check_hostname = False
         self._ssl.verify_mode = ssl.CERT_NONE
@@ -237,8 +269,15 @@ class Fetcher:
             "Accept-Language": "en-US,en;q=0.9",
         })
         start_host = urllib.parse.urlparse(url).hostname
+        if not self.allow_private_http and not proxy \
+                and _resolves_to_non_public(start_host):
+            return FetchResult(
+                url=url,
+                error="blocked: host resolves to a non-public address "
+                      "(use --allow-private-http for internal hosts)",
+                user_agent=user_agent)
         handlers: list = [urllib.request.HTTPSHandler(context=self._ssl),
-                          _SafeRedirectHandler(_is_non_public_host(start_host))]
+                          _SafeRedirectHandler(self.allow_private_http)]
         if proxy:
             handlers.append(urllib.request.ProxyHandler(
                 {"http": proxy, "https": proxy}))

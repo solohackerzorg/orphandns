@@ -96,7 +96,12 @@ def _md_safe(value) -> str:
     """Flatten attacker-influenced text for Markdown tables and headings."""
     text = str(value if value is not None else "")
     text = " ".join(text.splitlines())
-    return text.replace("|", "\\|")
+    text = text.replace("|", "\\|").replace("`", "\\`")
+    stripped = text.lstrip()
+    if stripped.startswith("#"):
+        # A detail starting with # must not become a Markdown heading.
+        text = text[:len(text) - len(stripped)] + "\\" + stripped
+    return text
 
 
 def write_report(results: list[CheckResult], path: str | Path,
@@ -118,14 +123,17 @@ def write_report(results: list[CheckResult], path: str | Path,
         path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
     elif fmt == "csv":
         fields = ["host", "status", "service", "cname_chain", "http_status",
-                  "final_url", "fingerprint", "target_nxdomain", "confidence",
-                  "risk", "claimability", "detail", "remediation", "checked_at"]
+                  "final_url", "fingerprint", "weak_fingerprint",
+                  "target_nxdomain", "confidence", "risk", "claimability",
+                  "detail", "evidence", "claim_guidance", "remediation",
+                  "checked_at"]
         with path.open("w", newline="", encoding="utf-8") as handle:
             writer = csv.DictWriter(handle, fieldnames=fields)
             writer.writeheader()
             for result in results:
                 row = result.to_dict()
                 row["cname_chain"] = " -> ".join(result.cname_chain)
+                row["evidence"] = "; ".join(result.evidence)
                 writer.writerow({key: _csv_safe(row.get(key))
                                  for key in fields})
     elif fmt == "txt":
@@ -135,7 +143,7 @@ def write_report(results: list[CheckResult], path: str | Path,
         path.write_text(text, encoding="utf-8")
     elif fmt in ("md", "markdown"):
         lines = ["# OrphanDNS DNS Takeover Watch report", "",
-                 f"Target: {target or 'host list'}", "",
+                 f"Target: {_md_safe(target or 'host list')}", "",
                  "| Host | Status | Service | Confidence | Risk | Claimability | CNAME |",
                  "|---|---|---|---:|---|---|---|"]
         for r in results:
@@ -189,7 +197,8 @@ def write_report(results: list[CheckResult], path: str | Path,
                 "ruleId": "orphandns/subdomain-takeover",
                 "level": "error" if r.status == VULNERABLE else "warning",
                 "message": {"text": f"{r.host}: {r.detail}"},
-                "locations": [{"physicalLocation": {"artifactLocation": {"uri": r.host}}}],
+                "locations": [{"physicalLocation": {"artifactLocation": {
+                    "uri": f"https://{r.host}/"}}}],
                 "properties": {"status": r.status, "service": r.service,
                                "confidence": r.confidence, "risk": r.risk,
                                "claimability": r.claimability,

@@ -206,18 +206,26 @@ class Checker:
 
     @staticmethod
     def _same_site(host: str, target: str, fp, final_url: str | None) -> bool:
+        # A fingerprint only proves something about this CNAME when the
+        # page was served by the checked host or the exact CNAME target
+        # (or a www variant of either). A redirect to another tenant of
+        # the same service, e.g. otheruser.github.io, proves nothing
+        # about user.github.io and must downgrade to weak evidence.
         if not final_url:
             return True
         from urllib.parse import urlparse
         final_host = (urlparse(final_url).hostname or "").lower().rstrip(".")
         if not final_host:
             return True
-        host = host.lower().rstrip(".")
-        if final_host in (host, target) or final_host.endswith("." + host) \
-                or host.endswith("." + final_host):
-            return True
-        return any(final_host == suffix or final_host.endswith("." + suffix)
-                   for suffix in fp.cname_suffixes)
+        allowed = set()
+        for name in (host, target):
+            name = (name or "").lower().rstrip(".")
+            if name:
+                allowed.add(name)
+                allowed.add("www." + name)
+                if name.startswith("www."):
+                    allowed.add(name[4:])
+        return final_host in allowed
 
     def _fetch_host(self, host: str):
         fetch = self.fetcher.fetch(f"https://{host}/")
@@ -241,7 +249,13 @@ class Checker:
                     time.sleep(delay)
         else:
             with ThreadPoolExecutor(max_workers=threads) as pool:
-                futures = {pool.submit(self.check, host): host for host in hosts}
+                # Honour --delay as a start-rate limit in threaded mode
+                # too: stagger submissions, checks still run in parallel.
+                futures = {}
+                for index, host in enumerate(hosts):
+                    if delay and index:
+                        time.sleep(delay)
+                    futures[pool.submit(self.check, host)] = host
                 done = 0
                 for future in as_completed(futures):
                     done += 1

@@ -51,13 +51,20 @@ def parse_certspotter(body: str, root: str) -> list[str]:
     names = []
     for entry in data if isinstance(data, list) else []:
         if isinstance(entry, dict):
-            names.extend(entry.get("dns_names") or [])
+            dns_names = entry.get("dns_names")
+            if isinstance(dns_names, str):
+                names.append(dns_names)  # never iterate its characters
+            elif isinstance(dns_names, (list, tuple)):
+                names.extend(dns_names)
     return _extract(names, root)
 
 
 def parse_hackertarget(body: str, root: str) -> list[str]:
     if "error" in body.lower() and "," not in body:
-        raise ValueError(body.strip()[:160])
+        # Remote body text is printed to the terminal; strip escapes.
+        raise ValueError("".join(
+            ch if ch.isprintable() else "?"
+            for ch in body.strip()[:160]))
     names = [line.split(",", 1)[0] for line in body.splitlines() if line.strip()]
     return _extract(names, root)
 
@@ -75,8 +82,9 @@ def parse_urlscan(body: str, root: str) -> list[str]:
     data = json.loads(body)
     names = []
     for entry in (data.get("results") or []) if isinstance(data, dict) else []:
-        page = entry.get("page") or {} if isinstance(entry, dict) else {}
-        names.append(page.get("domain", ""))
+        page = entry.get("page") if isinstance(entry, dict) else None
+        if isinstance(page, dict):
+            names.append(page.get("domain", ""))
     return _extract(names, root)
 
 

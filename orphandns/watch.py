@@ -33,6 +33,20 @@ def save_state(results, path, target=None):
         raise
     return path
 
+def _clean(value):
+    # Baseline files are untrusted input: strip terminal escapes and
+    # other non-printable characters before anything is printed.
+    if isinstance(value, str):
+        return "".join(ch if ch.isprintable() else "?" for ch in value)
+    if isinstance(value, list):
+        return [_clean(item) for item in value]
+    return value
+
+
+def _clean_entry(entry):
+    return {key: _clean(value) for key, value in entry.items()}
+
+
 def load_state(path):
     data = json.loads(Path(path).read_text(encoding="utf-8"))
     if not isinstance(data, dict):
@@ -43,11 +57,13 @@ def load_state(path):
         for entry in results:
             if not isinstance(entry, dict) or not isinstance(entry.get("host"), str):
                 raise ValueError("baseline results entries must be objects with a host")
-            normalised[entry["host"]] = entry
+            normalised[_clean(entry["host"])] = _clean_entry(entry)
         data["results"] = normalised
     elif isinstance(results, dict):
         if not all(isinstance(v, dict) for v in results.values()):
             raise ValueError("baseline results values must be objects")
+        data["results"] = {_clean(host): _clean_entry(entry)
+                           for host, entry in results.items()}
     else:
         raise ValueError("baseline results must be an object or a list")
     return data

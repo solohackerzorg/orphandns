@@ -18,6 +18,13 @@ A subdomain takeover starts with an orphaned DNS record: a CNAME still points at
 
 OrphanDNS never registers or claims a resource. It collects passive evidence, explains how strong that evidence is and leaves verification and reporting to a human.
 
+## What is new in v2.2
+
+- **`--fail-on error` for CI:** fail the job when any verdict is `ERROR` (unknown), not only when a host is `VULNERABLE`.
+- **Private-address HTTP is default-deny:** a checked host that resolves to a loopback, LAN or link-local address is not fetched, and redirects to such hosts are blocked. Pass `--allow-private-http` only for internal-only hosts you own.
+- **Chain and fingerprint accuracy:** an exactly-8-hop CNAME chain that terminates is accepted (longer chains say so, instead of a false "loop"), S3 matching requires a real `amazonaws.com` domain, and a fingerprint served by a different tenant of the same service after a redirect is downgraded to weak evidence.
+- **Stricter validation everywhere:** DoH answers get the same owner/chain checks as UDP, watch runs always diff against the previous state, baseline/discovery terminal escapes are stripped, and `nan`/`inf`/empty resolver inputs are rejected.
+
 ## What is new in v2.1
 
 - **Weak-evidence tier:** generic signatures such as a plain "404 Not Found" score `POTENTIAL` (confidence 60), never `VULNERABLE` alone; fingerprints served after a redirect to an unrelated host are downgraded too.
@@ -33,7 +40,7 @@ OrphanDNS never registers or claims a resource. It collects passive evidence, ex
 - **Passive claim checks:** every result carries confidence, risk, claimability, evidence, guidance and remediation.
 - **79 service fingerprints:** expanded catalog with category, claimability and remediation metadata.
 - **Rich reports:** JSON, CSV, TXT, Markdown, standalone HTML and SARIF.
-- **CI controls:** `--fail-on vulnerable|potential|never` and `--min-confidence`.
+- **CI controls:** `--fail-on vulnerable|potential|error|never` and `--min-confidence`.
 - **Catalog tools:** `--list-fingerprints` and `--export-fingerprints`.
 - **New identity and demo:** logo, favicon, social preview and a browser fingerprint demo.
 
@@ -158,7 +165,7 @@ Monitoring:
   --watch-interval SEC    seconds between watch runs
   --claim-check           show passive claimability guidance
   --min-confidence N      display findings at or above this confidence
-  --fail-on MODE          vulnerable, potential or never
+  --fail-on MODE          vulnerable, potential, error or never
 
 Network and output:
   --proxies FILE          optional proxy list
@@ -169,6 +176,7 @@ Network and output:
   --dns-server IP         resolver IP or hostname, repeatable (disables DoH fallback)
   --no-doh                never fall back to public DNS-over-HTTPS
   --no-http               DNS-only check
+  --allow-private-http    fetch internal/private-address hosts (off by default)
   -o, --output FILE       json, csv, txt, md, html or sarif report
   --list-fingerprints     print the 79-service catalog
   --export-fingerprints   write the catalog as JSON
@@ -178,11 +186,25 @@ Network and output:
   --no-banner             hide the banner
 ```
 
-Exit code is `1` when the `--fail-on` threshold is met, `2` for usage/input errors and `0` otherwise.
+Exit code is `1` when the `--fail-on` threshold is met, `2` for usage/input errors and `0` otherwise. `--fail-on error` fails on `VULNERABLE` and on unknown `ERROR` verdicts, which is the strictest mode for CI.
 
 ## Responsible use
 
 Use OrphanDNS only on domains you own or are explicitly authorised to test, such as in-scope bug bounty programmes. Verify every finding manually and report it responsibly. Never claim a resource on someone else's subdomain without permission.
+
+By default the HTTP check refuses hosts that are, or resolve to, non-public addresses (loopback, LAN, link-local and cloud-metadata ranges), including after redirects, so a dangling record cannot bounce the tool at internal services. `--allow-private-http` lifts that guard for internal-only hosts you own; a DNS-rebinding race between the check and the connection remains possible, so keep the flag off for untrusted targets. TLS certificate verification is disabled for the fingerprint fetch, because dangling hosts routinely serve expired or mismatched certificates; treat fingerprint evidence as a lead to verify, not proof on its own.
+
+## FAQ
+
+**What is a dangling CNAME?** A DNS record that still points at a third-party resource (a GitHub Pages site, an S3 bucket, a Heroku app) after that resource was deleted. Anyone who can re-register the resource name can serve content from the trusted subdomain.
+
+**Does OrphanDNS claim resources?** No. It collects passive evidence, scores confidence and explains claimability. Registration, verification and reporting stay with a human.
+
+**Why is a finding only `POTENTIAL`?** The CNAME points at a takeover-prone service, but no unclaimed-resource fingerprint was seen, or only a generic one. `VULNERABLE` needs strong fingerprint evidence or an NXDOMAIN target on a known NXDOMAIN-vulnerable service. `ERROR` means the evidence was incomplete and the verdict is unknown, never safe.
+
+**How do I use it in CI?** Save a baseline with `--state`, diff later runs with `--baseline`, upload the SARIF report to code scanning, and gate the job with `--fail-on error` so unknown verdicts fail too.
+
+**Are discovery results complete?** Sources are free public feeds and each can rate-limit or truncate; Cert Spotter pagination is not followed, so very large domains may return a first page only. Combine discovery with your own `--list` for full coverage.
 
 ## Development
 

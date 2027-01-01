@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import sys
 import time
 import urllib.request
@@ -20,7 +21,7 @@ from pathlib import Path
 
 from . import __author__, __version__
 from .banner import Palette, banner, colours_enabled
-from .checker import POTENTIAL, VULNERABLE, Checker
+from .checker import ERROR, POTENTIAL, VULNERABLE, Checker
 from .discovery import ALL_SOURCES, Discoverer
 from .dns import DNSResolver
 from .inputs import clean_hostname, dedupe, load_directory, load_list_file
@@ -99,8 +100,9 @@ Only test domains you own or are authorised to test.""")
     parser.add_argument("--timeout", type=_positive_float, default=8.0,
                         help="per-request timeout seconds (default: 8)")
     parser.add_argument("--delay", type=_non_negative_float, default=0.0,
-                        help="delay between checks in single-thread mode")
+                        help="delay between check starts (rate limit)")
     parser.add_argument("--dns-server", action="append", default=[],
+                        type=_dns_server,
                         help="DNS resolver IP or hostname to query, repeatable "
                              "(default: 1.1.1.1, 8.8.8.8, 9.9.9.9; a custom "
                              "resolver disables the public DoH fallback)")
@@ -108,6 +110,10 @@ Only test domains you own or are authorised to test.""")
                         help="never fall back to public DNS-over-HTTPS")
     parser.add_argument("--no-http", action="store_true",
                         help="DNS-only check, skip HTTP fingerprinting")
+    parser.add_argument("--allow-private-http", action="store_true",
+                        help="allow HTTP fetches to hosts that resolve to "
+                             "private/loopback addresses (internal hosts; "
+                             "blocked by default)")
     parser.add_argument("-o", "--output",
                         help="report file: .json, .csv, .txt, .md, .html or .sarif")
     parser.add_argument("--format",
@@ -125,8 +131,11 @@ Only test domains you own or are authorised to test.""")
                         help="show passive claimability guidance (never claims resources)")
     parser.add_argument("--min-confidence", type=_bounded_int(0, 100), default=0,
                         help="only display findings at or above this confidence")
-    parser.add_argument("--fail-on", choices=["vulnerable", "potential", "never"],
-                        default="vulnerable", help="exit 1 threshold for CI")
+    parser.add_argument("--fail-on",
+                        choices=["vulnerable", "potential", "error", "never"],
+                        default="vulnerable",
+                        help="exit 1 threshold for CI (error also fails on "
+                             "unknown ERROR verdicts)")
     parser.add_argument("--list-fingerprints", action="store_true",
                         help="print the fingerprint catalog and exit")
     parser.add_argument("--export-fingerprints",
@@ -187,16 +196,44 @@ def _bounded_int(low: int, high: int):
 
 def _positive_float(value: str) -> float:
     number = float(value)
-    if number <= 0:
-        raise argparse.ArgumentTypeError("must be greater than 0")
+    if not math.isfinite(number) or number <= 0:
+        raise argparse.ArgumentTypeError("must be a finite number greater than 0")
     return number
 
 
 def _non_negative_float(value: str) -> float:
     number = float(value)
-    if number < 0:
-        raise argparse.ArgumentTypeError("must be 0 or greater")
+    if not math.isfinite(number) or number < 0:
+        raise argparse.ArgumentTypeError("must be a finite number, 0 or greater")
     return number
+
+
+def _dns_server(value: str) -> str:
+    # An empty resolver is platform-defined and could silently fall back
+    # to a local resolver the user never chose.
+    server = value.strip()
+    if not server or any(ch.isspace() for ch in server):
+        raise argparse.ArgumentTypeError(
+            "DNS server must be a non-empty IP address or hostname")
+    return server
+
+
+def _fail_threshold(fail_on: str) -> tuple[str, ...]:
+    """Statuses that make the CLI exit 1 for a --fail-on mode."""
+    if fail_on == "never":
+        return ()
+    if fail_on == "potential":
+        return (VULNERABLE, POTENTIAL)
+    if fail_on == "error":
+        # CI mode for "unknown is not safe": ERROR verdicts fail the job
+        # alongside confirmed VULNERABLE findings.
+        return (VULNERABLE, ERROR)
+    return (VULNERABLE,)
+
+
+def _printable(value) -> str:
+    """Strip terminal escapes from untrusted text before printing."""
+    return "".join(ch if ch.isprintable() else "?" for ch in str(value))
 
 
 def run(args: argparse.Namespace) -> int:
@@ -250,7 +287,9 @@ def run(args: argparse.Namespace) -> int:
     print(f"  🕵️  {palette.bold('User-Agent switcher:')} "
           f"{palette.magenta(ua_mode)}")
     fetcher = Fetcher(ua_switcher=ua, proxy_pool=pool,
-                      timeout=args.timeout, proxy_strict=args.proxy_strict)
+                      timeout=args.timeout, proxy_strict=args.proxy_strict,
+                      allow_private_http=getattr(
+                          args, "allow_private_http", False))
 
     # --- gather hosts ---------------------------------------------------
     hosts: list[str] = []
@@ -274,7 +313,8 @@ def run(args: argparse.Namespace) -> int:
         def on_source(result):
             if result.error:
                 print(palette.yellow(
-                    f"     {result.source:<12} unavailable ({result.error}); "
+                    f"     {result.source:<12} unavailable "
+                    f"({_printable(result.error)}); "
                     "continuing with other sources"))
             else:
                 print(f"     {palette.accent('›')} {result.source:<12} "
@@ -352,8 +392,10 @@ def run(args: argparse.Namespace) -> int:
         risky = [c for c in changes if c["to_status"] in (VULNERABLE, POTENTIAL)]
         print(f"  Watch diff: {len(changes)} change(s), {len(risky)} risky")
         for change in changes:
-            print(f"     {change['kind']}: {change['host']} "
-                  f"{change['from_status']} -> {change['to_status']}")
+            print(f"     {_printable(change['kind'])}: "
+                  f"{_printable(change['host'])} "
+                  f"{_printable(change['from_status'])} -> "
+                  f"{_printable(change['to_status'])}")
         if getattr(args, "changes_output", None):
             try:
                 Path(args.changes_output).write_text(
@@ -391,9 +433,7 @@ def run(args: argparse.Namespace) -> int:
         except (OSError, ValueError) as exc:
             print(palette.red(f"  Could not save report: {exc}"))
             return 1
-    if getattr(args, "fail_on", "vulnerable") == "never":
-        return 0
-    threshold = (VULNERABLE, POTENTIAL) if args.fail_on == "potential" else (VULNERABLE,)
+    threshold = _fail_threshold(getattr(args, "fail_on", "vulnerable"))
     return 1 if any(r.status in threshold for r in results) else 0
 
 
@@ -421,8 +461,10 @@ def main(argv: list[str] | None = None) -> int:
             if run_index:
                 print(f"\nWatch mode: waiting {args.watch_interval:g}s before run {run_index + 1}/{args.watch_runs}...")
                 time.sleep(args.watch_interval)
-                # Each later run diffs against the state saved by the previous run.
-                if args.state and not args.baseline:
+                # Each later run diffs against the state saved by the
+                # previous run, even when an older --baseline was given
+                # for the first run.
+                if args.state:
                     args.baseline = args.state
                 args.no_banner = True
             code = run(args)

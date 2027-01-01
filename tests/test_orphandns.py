@@ -193,9 +193,6 @@ class TestReport(unittest.TestCase):
             self.assertIn("www.example.com", csv_out.read_text())
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 
 class TestCycle1Regressions(unittest.TestCase):
     def test_comment_lines_do_not_leak_hosts(self):
@@ -449,3 +446,233 @@ class TestCycle9Regressions(unittest.TestCase):
         self.assertEqual(redact_proxy("http://user:pass@host:notaport"),
                          "<redacted proxy>")
         self.assertIsNone(normalise_proxy("http://1.2.3.4:8080?x=1"))
+
+
+class TestCycle16Regressions(unittest.TestCase):
+    def _chain_resolver(self, mapping):
+        from orphandns.dns import DNSResolver
+        resolver = DNSResolver(servers=(), doh_fallback=False)
+        resolver.query = lambda name, qtype=5: mapping.get(
+            name, DNSAnswer(name, qtype))
+        return resolver
+
+    def test_eight_hop_chain_terminates_nine_is_too_long(self):
+        names = [f"h{i}.example.com" for i in range(11)]
+        mapping = {names[i]: DNSAnswer(names[i], 5, cnames=[names[i + 1]])
+                   for i in range(10)}
+        chain, final = self._chain_resolver(mapping).cname_chain(names[0])
+        # 10 hops available but cap is 8: too long, not a loop.
+        self.assertEqual(len(chain), 8)
+        self.assertIn("longer than 8 hops", final.error)
+        # Exactly 8 hops then termination succeeds.
+        mapping8 = {names[i]: DNSAnswer(names[i], 5, cnames=[names[i + 1]])
+                    for i in range(8)}
+        chain, final = self._chain_resolver(mapping8).cname_chain(names[0])
+        self.assertEqual(chain, names[1:9])
+        self.assertIsNone(final.error)
+
+    def test_s3_label_prefix_requires_amazonaws(self):
+        self.assertIsNone(
+            match_service("x.s3-website-us-east-1.evil.com"))
+        self.assertEqual(
+            match_service("bucket.s3-website-us-east-1.amazonaws.com").service,
+            "AWS S3")
+
+    def test_redirect_to_other_tenant_downgraded_www_kept(self):
+        class FetcherTo:
+            def __init__(self, final_url):
+                self.final_url = final_url
+
+            def fetch(self, url):
+                from orphandns.net import FetchResult
+                return FetchResult(
+                    url=url, status=404,
+                    body="There isn't a GitHub Pages site here.",
+                    final_url=self.final_url)
+
+        other = Checker(resolver=FakeResolver(["user.github.io"]),
+                        fetcher=FetcherTo("https://otheruser.github.io/"))
+        self.assertEqual(other.check("www.example.com").status, POTENTIAL)
+        child = Checker(resolver=FakeResolver(["user.github.io"]),
+                        fetcher=FetcherTo("https://sub.www.example.com/"))
+        self.assertEqual(child.check("www.example.com").status, POTENTIAL)
+        www = Checker(resolver=FakeResolver(["user.github.io"]),
+                      fetcher=FetcherTo("https://example.com/"))
+        self.assertEqual(www.check("www.example.com").status, VULNERABLE)
+        exact = Checker(resolver=FakeResolver(["user.github.io"]),
+                        fetcher=FetcherTo("https://user.github.io/"))
+        self.assertEqual(exact.check("www.example.com").status, VULNERABLE)
+
+    def test_doh_answers_validated_by_owner(self):
+        import io
+        from unittest import mock
+        from orphandns.dns import DNSResolver
+        payload = {"Status": 0, "Answer": [
+            {"name": "other.net.", "type": 5, "data": "user.github.io."},
+            {"name": "www.example.com.", "type": 5,
+             "data": "real.example.net."},
+            {"name": "real.example.net.", "type": 1, "data": "1.2.3.4"},
+            {"name": "real.example.net.", "type": 1, "data": "1.2.3.4"},
+            {"name": "evil.net.", "type": 1, "data": "5.6.7.8"},
+        ]}
+        resolver = DNSResolver(servers=(), doh_fallback=True)
+        with mock.patch("urllib.request.urlopen",
+                        return_value=io.BytesIO(json.dumps(payload).encode())):
+            answer = resolver._query_doh("www.example.com", 5)
+        self.assertEqual(answer.cnames, ["real.example.net"])
+        self.assertEqual(answer.addresses, ["1.2.3.4"])
+
+    def test_private_http_blocked_by_default_allowed_with_flag(self):
+        from unittest import mock
+        import orphandns.net as net
+        private = [(2, 1, 6, "", ("127.0.0.1", 443))]
+        with mock.patch.object(net.socket, "getaddrinfo",
+                               return_value=private):
+            blocked = Fetcher().fetch("https://internal.example.com/")
+            self.assertTrue(blocked.error)
+            self.assertIn("non-public", blocked.error)
+            literal = Fetcher().fetch("http://169.254.169.254/")
+            self.assertIn("non-public", literal.error)
+        handler = net._SafeRedirectHandler(allow_non_public=False)
+        import urllib.error
+        with mock.patch.object(net.socket, "getaddrinfo",
+                               return_value=private):
+            with self.assertRaises(urllib.error.URLError):
+                handler.redirect_request(
+                    None, None, 302, "", {},
+                    "https://internal.example.com/")
+        # The escape hatch reaches the opener (which then fails offline
+        # for a different reason, or is mocked away entirely).
+        fetcher = Fetcher(allow_private_http=True)
+        with mock.patch.object(
+                Fetcher, "_open_once",
+                return_value=net.FetchResult(url="x", status=200)):
+            self.assertEqual(
+                fetcher.fetch("http://127.0.0.1/").status, 200)
+
+    def test_baseline_terminal_escapes_stripped(self):
+        from orphandns.watch import load_state
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "state.json"
+            path.write_text(json.dumps({"results": {
+                "a.example.com\x1b[31m": {
+                    "host": "a.example.com\x1b[31m",
+                    "status": "POTENTIAL\x1b[2J",
+                    "service": "GitHub\x07Pages"}}}))
+            state = load_state(path)
+            blob = json.dumps(state)
+            self.assertNotIn("\x1b", blob)
+            self.assertNotIn("\x07", blob)
+
+    def test_watch_later_runs_diff_against_state(self):
+        from unittest import mock
+        import orphandns.cli as cli
+        seen = []
+
+        def fake_run(args):
+            seen.append(args.baseline)
+            return 0
+
+        with mock.patch.object(cli, "run", fake_run), \
+                mock.patch.object(cli.time, "sleep", lambda s: None):
+            code = cli.main(["example.com", "--baseline", "old.json",
+                             "--state", "state.json", "--watch-runs", "3",
+                             "--watch-interval", "0"])
+        self.assertEqual(code, 0)
+        self.assertEqual(seen, ["old.json", "state.json", "state.json"])
+
+    def test_non_finite_and_empty_inputs_rejected(self):
+        from orphandns.cli import build_parser
+        parser = build_parser()
+        for argv in (["example.com", "--timeout", "nan"],
+                     ["example.com", "--timeout", "inf"],
+                     ["example.com", "--delay", "inf"],
+                     ["example.com", "--watch-interval", "nan"],
+                     ["example.com", "--dns-server", ""],
+                     ["example.com", "--dns-server", "  "]):
+            with self.assertRaises(SystemExit, msg=str(argv)):
+                parser.parse_args(argv)
+
+    def test_fail_on_error_threshold(self):
+        from orphandns.cli import _fail_threshold, build_parser
+        args = build_parser().parse_args(
+            ["example.com", "--fail-on", "error"])
+        self.assertEqual(args.fail_on, "error")
+        self.assertIn("ERROR", _fail_threshold("error"))
+        self.assertIn(VULNERABLE, _fail_threshold("error"))
+        self.assertNotIn("ERROR", _fail_threshold("vulnerable"))
+        self.assertTrue(build_parser().parse_args(
+            ["example.com", "--allow-private-http"]).allow_private_http)
+
+    def test_resolves_follows_cname_in_a_answer(self):
+        from orphandns.dns import DNSResolver
+        resolver = DNSResolver(servers=(), doh_fallback=False)
+        answers = {
+            ("target.example.net", 1): DNSAnswer(
+                "target.example.net", 1, cnames=["real.example.net"]),
+            ("real.example.net", 1): DNSAnswer(
+                "real.example.net", 1, addresses=["1.2.3.4"]),
+        }
+        resolver.query = lambda name, qtype=5: answers[(name, qtype)]
+        self.assertEqual(
+            resolver.resolves("target.example.net").addresses, ["1.2.3.4"])
+
+    def test_discovery_and_input_guards(self):
+        from orphandns.discovery import parse_certspotter, parse_urlscan
+        from orphandns.inputs import belongs_to
+        self.assertEqual(parse_urlscan(json.dumps(
+            {"results": [{"page": "oops"},
+                         {"page": {"domain": "a.example.com"}}]}),
+            "example.com"), ["a.example.com"])
+        self.assertEqual(parse_certspotter(json.dumps(
+            [{"dns_names": "a.example.com"}, {"dns_names": 42},
+             {"dns_names": ["b.example.com"]}]), "example.com"),
+            ["a.example.com", "b.example.com"])
+        self.assertEqual(clean_hostname("_dmarc.example.com"),
+                         "_dmarc.example.com")
+        self.assertIsNone(clean_hostname("example._com"))
+        self.assertTrue(belongs_to("www.xn--mnchen-3ya.de", "münchen.de"))
+
+    def test_report_sarif_uri_csv_weak_and_md_escapes(self):
+        from orphandns.checker import CheckResult
+        result = CheckResult(
+            host="a.example.com", status=POTENTIAL,
+            weak_fingerprint="404 Not Found",
+            evidence=["Generic fingerprint matched"],
+            claim_guidance="verify", detail="# heading `code`")
+        with tempfile.TemporaryDirectory() as tmp:
+            sarif = Path(tmp) / "r.sarif"
+            write_report([result], sarif)
+            uri = json.loads(sarif.read_text())["runs"][0]["results"][0][
+                "locations"][0]["physicalLocation"]["artifactLocation"]["uri"]
+            self.assertEqual(uri, "https://a.example.com/")
+            csv_out = Path(tmp) / "r.csv"
+            write_report([result], csv_out)
+            text = csv_out.read_text()
+            self.assertIn("weak_fingerprint", text)
+            self.assertIn("404 Not Found", text)
+            md = Path(tmp) / "r.md"
+            write_report([result], md, target="#evil`x")
+            md_text = md.read_text()
+            self.assertIn("\\# heading \\`code\\`", md_text)
+            self.assertIn("Target: \\#evil\\`x", md_text)
+
+    def test_ngrok_wildcard_bounded(self):
+        fp = match_service("abc123.ngrok.io")
+        self.assertTrue(match_body(fp, "Tunnel abc123.ngrok.io not found"))
+        long_body = "Tunnel " + ("x" * 600) + " not found"
+        self.assertIsNone(match_body(fp, long_body))
+
+    def test_threaded_delay_staggers_starts(self):
+        import time as time_module
+        checker = Checker(resolver=FakeResolver([]),
+                          fetcher=FakeFetcher(""))
+        start = time_module.monotonic()
+        checker.check_many(
+            ["a.example.com", "b.example.com", "c.example.com"],
+            threads=3, delay=0.05)
+        self.assertGreaterEqual(time_module.monotonic() - start, 0.09)
+
+
+if __name__ == "__main__":
+    unittest.main()

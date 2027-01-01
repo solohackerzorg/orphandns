@@ -5,9 +5,12 @@ import re
 from pathlib import Path
 from urllib.parse import urlparse
 
+# Underscore labels (_dmarc.example.com) are valid CNAME owners; the
+# final label stays a plain DNS label.
 _HOST_RE = re.compile(
-    r"^(?=.{1,253}$)(?!-)[a-z0-9-]{1,63}(?<!-)"
-    r"(\.(?!-)[a-z0-9-]{1,63}(?<!-))+$")
+    r"^(?=.{1,253}$)(?!-)[a-z0-9_-]{1,63}(?<!-)"
+    r"(\.(?!-)[a-z0-9_-]{1,63}(?<!-))*"
+    r"\.(?!-)[a-z0-9-]{1,63}(?<!-)$")
 
 
 def clean_hostname(raw: str) -> str | None:
@@ -83,5 +86,12 @@ def dedupe(hosts) -> list[str]:
 
 
 def belongs_to(host: str, root_domain: str) -> bool:
-    root = root_domain.strip().lower().rstrip(".")
+    def normalise(name: str) -> str:
+        name = name.strip().lower().rstrip(".")
+        try:
+            return name.encode("idna").decode("ascii")
+        except (UnicodeError, ValueError):
+            return name
+    root = normalise(root_domain)
+    host = normalise(host)
     return host == root or host.endswith("." + root)

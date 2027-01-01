@@ -207,7 +207,9 @@ def match_service(cname_target: str | None) -> Fingerprint | None:
             # carry the marker at the start of a label rather than as a full
             # suffix. Anchor it there so unrelated labels that merely contain
             # the marker (nots3-websiteevil) do not match.
-            if "." not in suffix and any(
+            # The marker must sit on a real Amazon domain: a lookalike
+            # such as x.s3-website-us-east-1.evil.com is not AWS S3.
+            if "." not in suffix and target.endswith(".amazonaws.com") and any(
                     label == suffix or label.startswith(suffix + "-")
                     for label in target.split(".")):
                 return fp
@@ -225,8 +227,11 @@ def _match_signature(fp: Fingerprint, body: str | None,
         if ".*" in signature:
             # Wildcard signature, e.g. Ngrok's "Tunnel .* not found" where the
             # tunnel hostname sits between the literal parts.
-            pattern = ".*".join(re.escape(part)
-                                 for part in signature.lower().split(".*"))
+            # Bounded gap: an unbounded .* could match "Tunnel" at the
+            # top of a long page and "not found" far below it.
+            pattern = ".{0,200}?".join(
+                re.escape(part)
+                for part in signature.lower().split(".*"))
             if re.search(pattern, lowered, re.DOTALL):
                 return signature
         elif signature.lower() in lowered:

@@ -216,14 +216,29 @@ class DNSResolver:
                 last_exc = exc
         if payload is None:
             raise last_exc or OSError("DoH query failed")
-        answer = DNSAnswer(name, qtype, rcode=int(payload.get("Status", 0)))
+        try:
+            rcode = int(payload.get("Status", 0))
+        except (TypeError, ValueError):
+            rcode = 0
+        answer = DNSAnswer(name, qtype, rcode=rcode)
+        # Same validation as the UDP path: only records owned by the
+        # queried name, or reached through its CNAME chain inside this
+        # answer, count. Unrelated records are ignored, not trusted.
+        wanted = name.strip().lower().rstrip(".")
+        records: list[tuple[str, int, str]] = []
         for record in payload.get("Answer") or []:
+            if not isinstance(record, dict):
+                continue
+            owner = str(record.get("name", "")).strip().lower().rstrip(".")
             data = str(record.get("data", "")).strip()
+            if not owner or not all(ch.isprintable() and not ch.isspace()
+                                    for ch in owner):
+                continue
             if record.get("type") == TYPE_CNAME:
                 target = data.rstrip(".").lower()
                 if target and all(ch.isprintable() and not ch.isspace()
                                   for ch in target):
-                    answer.cnames.append(target)
+                    records.append((owner, TYPE_CNAME, target))
             elif record.get("type") in (TYPE_A, TYPE_AAAA):
                 try:
                     socket.inet_pton(
@@ -231,7 +246,22 @@ class DNSResolver:
                         else socket.AF_INET6, data)
                 except OSError:
                     continue
-                answer.addresses.append(data)
+                records.append((owner, record["type"], data))
+        cname_map = {owner: value for owner, rtype, value in records
+                     if rtype == TYPE_CNAME}
+        reachable = {wanted}
+        current = wanted
+        while current in cname_map:
+            target = cname_map[current]
+            if target in reachable:
+                break
+            answer.cnames.append(target)
+            reachable.add(target)
+            current = target
+        for owner, rtype, value in records:
+            if rtype in (TYPE_A, TYPE_AAAA) and owner in reachable \
+                    and value not in answer.addresses:
+                answer.addresses.append(value)
         return answer
 
     def query(self, name: str, qtype: int = TYPE_CNAME) -> DNSAnswer:
@@ -257,7 +287,7 @@ class DNSResolver:
                     # or do not carry our transaction ID (spoofed / stray).
                     for _ in range(5):
                         data, addr = sock.recvfrom(4096)
-                        if addr[0] != server_ip:
+                        if addr[0] != server_ip or addr[1] != 53:
                             continue
                         answer = parse_response(data, name,
                                                 expected_txid=txid,
@@ -295,28 +325,27 @@ class DNSResolver:
         current = name.strip().lower().rstrip(".")
         seen = {current}
         final = DNSAnswer(current, TYPE_CNAME)
-        for _ in range(max_hops):
+        # Query one hop past the cap: a chain of exactly max_hops that
+        # then terminates is valid, and only a further CNAME proves the
+        # chain is too long (rather than falsely calling it a loop).
+        for _ in range(max_hops + 1):
             final = self.query(current, TYPE_CNAME)
             if final.error or not final.cnames:
                 break
             target = final.cnames[0]
             if target in seen:
+                final.error = "CNAME loop detected; verdict unknown"
+                break
+            if len(chain) >= max_hops:
+                final.error = (f"CNAME chain longer than {max_hops} hops; "
+                               "verdict unknown")
                 break
             chain.append(target)
             seen.add(target)
             current = target
-        if final.cnames and not final.error:
-            # The chain never terminated: either it loops back on itself or
-            # it is longer than max_hops, so chain[-1] is not the real
-            # target. That is unknown, never a verdict.
-            if final.cnames[0] in seen:
-                final.error = "CNAME loop detected; verdict unknown"
-            else:
-                final.error = (f"CNAME chain longer than {max_hops} hops; "
-                               "verdict unknown")
         return chain, final
 
-    def resolves(self, name: str) -> DNSAnswer:
+    def resolves(self, name: str, _depth: int = 0) -> DNSAnswer:
         """Address answer for a name (used to spot dangling targets).
 
         Checks A first, then AAAA, so an IPv6-only target is not mistaken
@@ -325,9 +354,21 @@ class DNSResolver:
         answer = self.query(name, TYPE_A)
         if answer.error or answer.nxdomain or answer.addresses:
             return answer
+        if answer.cnames:
+            # The target was re-pointed since the chain walk; follow the
+            # CNAME in this answer instead of reporting NODATA.
+            if _depth >= 4:
+                return DNSAnswer(name, TYPE_A,
+                                 error="CNAME chain too long while resolving")
+            return self.resolves(answer.cnames[0], _depth + 1)
         v6 = self.query(name, TYPE_AAAA)
         if v6.addresses:
             answer.addresses = v6.addresses
+        elif v6.cnames and not v6.error and not v6.nxdomain:
+            if _depth >= 4:
+                return DNSAnswer(name, TYPE_AAAA,
+                                 error="CNAME chain too long while resolving")
+            return self.resolves(v6.cnames[0], _depth + 1)
         elif v6.error or v6.rcode not in (0, 3):
             return v6
         return answer
