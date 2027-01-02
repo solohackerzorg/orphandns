@@ -70,6 +70,21 @@ Or run without installing:
 python -m orphandns example.com
 ```
 
+### Docker (GitHub Container Registry)
+
+No Python needed. The image is published to GitHub Container Registry:
+
+```bash
+docker run --rm ghcr.io/solohackerzorg/orphandns:latest example.com
+docker run --rm ghcr.io/solohackerzorg/orphandns:2.2.0 --list-fingerprints
+```
+
+To keep baselines and reports between runs, mount the current folder:
+
+```bash
+docker run --rm -v "$PWD:/work" -w /work ghcr.io/solohackerzorg/orphandns:latest example.com --state state.json -o report.html
+```
+
 ## Quick start
 
 ### Scan and save a monitoring baseline

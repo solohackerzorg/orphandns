@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -8,7 +8,7 @@ version = "2.2.0"
 description = "OrphanDNS DNS Takeover Watch: subdomain takeover monitoring with auto discovery, dangling CNAME detection, passive claimability checks, baseline diffs, webhooks and SARIF, HTML and Markdown reports."
 readme = "README.md"
 requires-python = ">=3.10"
-license = { text = "MIT" }
+license = "MIT"
 authors = [{ name = "Muhammad Naseer" }]
 keywords = [
     "subdomain-takeover",
@@ -32,7 +32,6 @@ classifiers = [
     "Environment :: Console",
     "Intended Audience :: Developers",
     "Intended Audience :: Information Technology",
-    "License :: OSI Approved :: MIT License",
     "Operating System :: OS Independent",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.10",
@@ -42,6 +41,8 @@ classifiers = [
     "Topic :: Internet :: Name Service (DNS)",
     "Topic :: Utilities",
 ]
+
+dependencies = []
 
 [project.urls]
 Homepage = "https://solohackerzorg.github.io/orphandns/"
